@@ -37,20 +37,20 @@ public:
     void SetUp();
     void TearDown();
 };
- 
+
 void DistributedClipPreSyncTest::SetUpTestCase(void)
 {
     AccountSA::MockTokenId("pasteboard_service");
 }
- 
+
 void DistributedClipPreSyncTest::TearDownTestCase(void)
 {
 }
- 
+
 void DistributedClipPreSyncTest::SetUp(void)
 {
 }
- 
+
 void DistributedClipPreSyncTest::TearDown(void)
 {
 }
@@ -96,7 +96,7 @@ std::string Utils::GetAllDataPrefix(const Utils::Event &event)
 
 std::string Utils::GetDataPrefix(const Event &event)
 {
-    return "";    
+    return "";
 }
 
 bool Utils::Encode(const SendInfoBrief &sendInfoBrief, uint8_t *buf)
@@ -140,13 +140,14 @@ uint16_t Utils::GetAccountHashByUserId(int32_t userId)
     return 0;
 }
 
+constexpr uint8_t BITS_PER_BYTE = 8;
 void Utils::FillUidHash(uint8_t *uidHash, uint16_t accountHash)
 {
     if (uidHash == nullptr) {
         return;
     }
     uidHash[0] = accountHash & 0xFF;
-    uidHash[1] = (accountHash >> 8) & 0xFF;
+    uidHash[1] = (accountHash >> BITS_PER_BYTE) & 0xFF;
 }
 
 uint16_t Utils::ExtractAccountHash(const uint8_t *uidHash)
@@ -154,7 +155,7 @@ uint16_t Utils::ExtractAccountHash(const uint8_t *uidHash)
     if (uidHash == nullptr) {
         return 0;
     }
-    return static_cast<uint16_t>(uidHash[0]) | (static_cast<uint16_t>(uidHash[1]) << 8);
+    return static_cast<uint16_t>(uidHash[0]) | (static_cast<uint16_t>(uidHash[1]) << BITS_PER_BYTE);
 }
 
 std::atomic<uint32_t> Utils::index_ = 0;

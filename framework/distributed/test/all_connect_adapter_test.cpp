@@ -46,7 +46,8 @@ void AllConnectAdapterTest::SetUpTestCase(void)
 
 void AllConnectAdapterTest::TearDownTestCase(void)
 {
-    sleep(2);
+    constexpr unsigned int TEAR_DOWN_SLEEP_SEC = 2;
+    sleep(TEAR_DOWN_SLEEP_SEC);
     delete allConnect_;
     allConnect_ = nullptr;
 }
@@ -161,11 +162,13 @@ HWTEST_F(AllConnectAdapterTest, TestApplyResult, TestSize.Level0)
     EXPECT_EQ(ret, static_cast<int32_t>(PasteboardError::RESOURCE_APPLY_NOT_FIND));
 
     std::string reason = R"({"reason" : "PASS", "subcode" : 461570099})";
-    ret = allConnect_->ApplyResult("1234", "Pasteboard", reason, 0, AllConnectAdapter::ErrorCode::APPLY_RESOURCE_PASS);
+    ret = allConnect_->ApplyResult("1234", "Pasteboard", reason, 0,
+        AllConnectAdapter::ErrorCode::APPLY_RESOURCE_PASS);
     EXPECT_EQ(ret, static_cast<int32_t>(PasteboardError::RESOURCE_APPLY_NOT_FIND));
 
     reason = R"({"reason" : "PASS", "subcode" : -1})";
-    ret = allConnect_->ApplyResult("1234", "Pasteboard", reason, 0, AllConnectAdapter::ErrorCode::APPLY_RESOURCE_REJECT);
+    ret = allConnect_->ApplyResult("1234", "Pasteboard", reason, 0,
+        AllConnectAdapter::ErrorCode::APPLY_RESOURCE_REJECT);
     EXPECT_EQ(ret, -1);
 }
 

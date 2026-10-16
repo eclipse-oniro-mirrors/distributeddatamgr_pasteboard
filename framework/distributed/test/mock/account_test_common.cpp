@@ -87,7 +87,7 @@ bool MockTokenId(const std::string &process)
     return IPCSkeleton::GetSelfTokenID() != 0;
 }
 
-bool AllocPermission(std::vector<std::string> permissions, uint64_t &tokenID, bool isSystemApp)
+bool g_allocPermission(std::vector<std::string> permissions, uint64_t &tokenID, bool isSystemApp)
 {
     if (!MockTokenId("foundation")) {
         return false;
