@@ -160,6 +160,9 @@ private:
         uint8_t *exData, uint32_t exDataLen);
     bool HandleClearBroadcast(const SendInfoBrief &sendInfoBrief, const std::string &senderNetworkId,
         GlobalEvent &event);
+    void FillSyncTimeFromTopEvent(GlobalEvent &evt);
+    InfoType DecideSendVersion(const std::vector<uint8_t> &exData, uint32_t version, bool isDelay);
+    void FinalizeReceive(GlobalEvent &event);
     static int32_t DispatchBroadcast(uint32_t version, const std::vector<uint8_t> &exData,
         const std::vector<uint8_t> &mimeTypes, const GlobalEvent &event, int32_t accountHash,
         const std::vector<uint8_t> &rawInformation);

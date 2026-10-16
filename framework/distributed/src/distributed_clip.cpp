@@ -177,6 +177,14 @@ void DistributedClip::SetTopEventPullFinish(const GlobalEvent &event)
     }
 }
 
+void DistributedClip::FillSyncTimeFromTopEvent(GlobalEvent &evt)
+{
+    if (evt.syncTime == 0) {
+        std::lock_guard<std::mutex> lock(topEventMutex_);
+        evt.syncTime = topEvent_.syncTime;
+    }
+}
+
 std::pair<int32_t, int32_t> DistributedClip::GetPasteData(const GlobalEvent &event, std::vector<uint8_t> &data)
 {
     if (!DistributedHardware::DeviceManager::GetInstance().IsSameAccount(event.deviceId)) {
@@ -205,10 +213,7 @@ std::pair<int32_t, int32_t> DistributedClip::GetPasteData(const GlobalEvent &eve
     if (!entries.empty()) {
         frameNum = Utils::GetFrameNumFromDataKey(entries.front().key.ToString());
     }
-    if (evt.syncTime == 0) {
-        std::lock_guard<std::mutex> lock(topEventMutex_);
-        evt.syncTime = topEvent_.syncTime;
-    }
+    FillSyncTimeFromTopEvent(evt);
     if (entries.size() == 0 || static_cast<uint64_t>(frameNum) !=  entries.size()) {
         RADAR_REPORT(RadarReporter::DFX_DISTRIBUTED_PASTEBOARD_BROADCAST_PULL, RadarReporter::DFX_GET_PASTE_DATA_SYNC,
             RadarReporter::DFX_SUCCESS, RadarReporter::BIZ_STATE, RadarReporter::DFX_BEGIN);
@@ -557,6 +562,18 @@ int32_t DistributedClip::DispatchBroadcast(uint32_t version, const std::vector<u
     return ret;
 }
 
+ClipPlugin::InfoType DistributedClip::DecideSendVersion(
+    const std::vector<uint8_t> &exData, uint32_t version, bool isDelay)
+{
+    if (exData.size() > EVENT_DATA_MAX_LENGTH && version >= MIMETYPE_ENABLED_VERSION) {
+        return InfoType::MIMETYPE;
+    } else if (exData.size() <= EVENT_DATA_MAX_LENGTH && isDelay) {
+        return InfoType::DELAY_DATA;
+    } else {
+        return InfoType::DEFAULT;
+    }
+}
+
 void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::vector<uint8_t> &exData, bool isClear,
     uint32_t version, const std::vector<uint8_t> &mimeTypes)
 {
@@ -566,13 +583,7 @@ void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::v
     auto userId = (event.user == 0) ? Utils::GetCurrentAccountId() : event.user;
     sendInfoBrief.accountHash = Utils::GetAccountHashByUserId(userId);
     sendInfoBrief.dataDescription |= GetTypesDescription(event);
-    if (exData.size() > EVENT_DATA_MAX_LENGTH && version >= MIMETYPE_ENABLED_VERSION) {
-        sendInfoBrief.version = InfoType::MIMETYPE;
-    } else if (exData.size() <= EVENT_DATA_MAX_LENGTH && event.isDelay) {
-        sendInfoBrief.version = InfoType::DELAY_DATA;
-    } else {
-        sendInfoBrief.version = InfoType::DEFAULT;
-    }
+    sendInfoBrief.version = DecideSendVersion(exData, version, event.isDelay);
     if (isClear) {
         sendInfoBrief.dataDescription |= CLEAR_BROADCAST;
     }
@@ -600,7 +611,6 @@ void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::v
     int32_t ret = BroadcastManager::BROADCAST_OK;
     auto accountHash = sendInfoBrief.accountHash;
     ret = DispatchBroadcast(version, exData, mimeTypes, event, accountHash, rawInformation);
-
     if (ret != BroadcastManager::BROADCAST_OK) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SendBroadcastNotify fail, ret=%{public}d, seqId=%{public}d,"
             "dataDescription:%{public}d", ret, seqId, dataDescription);
@@ -668,6 +678,13 @@ bool DistributedClip::HandleClearBroadcast(const SendInfoBrief &sendInfoBrief, c
     return true;
 }
 
+void DistributedClip::FinalizeReceive(GlobalEvent &event)
+{
+    RemoveRemoteData();
+    SyncAgingDataClear();
+    SaveTopEvent(event);
+}
+
 void DistributedClip::NotifyDataReceive(const std::string& senderNetworkId, uint8_t* payload, uint32_t dataLen,
     uint8_t *exData, uint32_t exDataLen)
 {
@@ -705,9 +722,7 @@ void DistributedClip::NotifyDataReceive(const std::string& senderNetworkId, uint
     event.expiration = sendInformation.timeStamp;
     event.seqId = sendInfoBrief.seqId;
     event.status = ClipPlugin::EVT_NORMAL;
-    RemoveRemoteData();
-    SyncAgingDataClear();
-    SaveTopEvent(event);
+    FinalizeReceive(event);
     UpdateDataReceiveClipPara(event, sendInformation);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "version=%{public}d, dataSize=%{public}d, exDataLen=%{public}u",
         sendInfoBrief.version, sendInfoBrief.dataSize, exDataLen);
