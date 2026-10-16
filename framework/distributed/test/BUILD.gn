@@ -1,0 +1,255 @@
+# Copyright (c) 2023-2026 Huawei Device Co., Ltd.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import("//build/test.gni")
+import("//foundation/distributeddatamgr/pasteboard/pasteboard.gni")
+
+module_output_path = "pasteboard/distributed_clip"
+
+config("module_private_config") {
+  visibility = [ ":*" ]
+  include_dirs = [
+    "${pasteboard_root_path}/framework/distributed/include",
+    "include",
+  ]
+}
+
+if (pasteboard_distributed_clip_enabled) {
+  ohos_unittest("DistributedPasteboardTest") {
+    module_out_path = module_output_path
+    sources = [
+      "../src/all_connect_adapter.cpp",
+      "../src/broadcast_manager.cpp",
+      "../src/broadcast_manager_listener.cpp",
+      "../src/clip_factory.cpp",
+      "../src/clip_para.cpp",
+      "../src/distributed_clip.cpp",
+      "../src/store.cpp",
+      "../src/store_observer.cpp",
+      "../src/sync_callback.cpp",
+      "../src/system_ability_listener.cpp",
+      "../src/utils.cpp",
+      "broadcast_manager_listener_test.cpp",
+      "broadcast_manager_test.cpp",
+      "clip_factory_test.cpp",
+      "clip_para_test.cpp",
+      "distributed_clip_test.cpp",
+      "distributed_paste_board_test.cpp",
+      "mock/ffrt_timer.cpp",
+      "mock/account_test_common.cpp",
+      "store_observer_test.cpp",
+      "sync_callback_test.cpp",
+      "utils_test.cpp",
+    ]
+    configs = [ ":module_private_config" ]
+    cflags = [ "-fno-access-control" ]
+    external_deps = [
+      "CollaborationFwk:cfwk_allconnect_client",
+      "CollaborationFwk:collaborationfwk_client",
+      "ability_base:base",
+      "ability_base:want",
+      "ability_base:zuri",
+      "access_token:libaccesstoken_sdk",
+      "access_token:libnativetoken",
+      "access_token:libtoken_setproc",
+      "c_utils:utils",
+      "cJSON:cjson",
+      "device_manager:devicemanagersdk",
+      "dsoftbus:softbus_client",
+      "eventhandler:libeventhandler",
+      "ffrt:libffrt",
+      "googletest:gmock_main",
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "hisysevent:libhisysevent",
+      "hitrace:hitrace_meter",
+      "image_framework:image_native",
+      "ipc:ipc_core",
+      "kv_store:distributeddata_inner",
+      "os_account:libaccountkits",
+      "os_account:os_account_innerkits",
+      "samgr:samgr_proxy",
+      "udmf:udmf_client",
+      "wifi:wifi_sdk",
+      "dsoftbus_service_ext:dsoftbus_client_plugin",
+    ]
+    deps = [ "${pasteboard_framework_path}:pasteboard_framework" ]
+    part_name = "pasteboard"
+    subsystem_name = "distributeddatamgr"
+  }
+
+  ohos_unittest("DistributedPasteboardPreSyncTest") {
+    module_out_path = module_output_path
+    sources = [
+      "../src/all_connect_adapter.cpp",
+      "../src/broadcast_manager.cpp",
+      "../src/broadcast_manager_listener.cpp",
+      "../src/clip_para.cpp",
+      "../src/distributed_clip.cpp",
+      "../src/store.cpp",
+      "../src/store_observer.cpp",
+      "../src/sync_callback.cpp",
+      "../src/system_ability_listener.cpp",
+      "distributed_clip_presync_test.cpp",
+      "mock/account_test_common.cpp",
+      "mock/ffrt_timer.cpp",
+    ]
+    configs = [ ":module_private_config" ]
+    cflags = [ "-fno-access-control" ]
+    external_deps = [
+      "access_token:libaccesstoken_sdk",
+      "access_token:libnativetoken",
+      "access_token:libtoken_setproc",
+      "CollaborationFwk:cfwk_allconnect_client",
+      "CollaborationFwk:collaborationfwk_client",
+      "cJSON:cjson",
+      "c_utils:utils",
+      "device_manager:devicemanagersdk",
+      "dsoftbus:softbus_client",
+      "dsoftbus_service_ext:dsoftbus_client_plugin",
+      "eventhandler:libeventhandler",
+      "ffrt:libffrt",
+      "googletest:gmock_main",
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "hisysevent:libhisysevent",
+      "hitrace:hitrace_meter",
+      "ipc:ipc_core",
+      "kv_store:distributeddata_inner",
+      "os_account:libaccountkits",
+      "os_account:os_account_innerkits",
+      "samgr:samgr_proxy",
+      "wifi:wifi_sdk",
+    ]
+    deps = [ "${pasteboard_framework_path}:pasteboard_framework" ]
+    part_name = "pasteboard"
+    subsystem_name = "distributeddatamgr"
+  }
+
+  ohos_unittest("DistributedPasteboardConnectTest") {
+    module_out_path = module_output_path
+    sources = [
+      "../src/all_connect_adapter.cpp",
+      "../src/broadcast_manager.cpp",
+      "../src/broadcast_manager_listener.cpp",
+      "../src/clip_factory.cpp",
+      "../src/clip_para.cpp",
+      "../src/distributed_clip.cpp",
+      "../src/store.cpp",
+      "../src/store_observer.cpp",
+      "../src/sync_callback.cpp",
+      "../src/system_ability_listener.cpp",
+      "../src/utils.cpp",
+      "all_connect_adapter_test.cpp",
+      "mock/ffrt_timer.cpp",
+      "mock/account_test_common.cpp",
+    ]
+    configs = [ ":module_private_config" ]
+    cflags = [ "-fno-access-control" ]
+    external_deps = [
+      "CollaborationFwk:cfwk_allconnect_client",
+      "CollaborationFwk:collaborationfwk_client",
+      "ability_base:base",
+      "ability_base:want",
+      "ability_base:zuri",
+      "access_token:libaccesstoken_sdk",
+      "access_token:libnativetoken",
+      "access_token:libtoken_setproc",
+      "c_utils:utils",
+      "cJSON:cjson",
+      "device_manager:devicemanagersdk",
+      "dsoftbus:softbus_client",
+      "eventhandler:libeventhandler",
+      "ffrt:libffrt",
+      "googletest:gmock_main",
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "hisysevent:libhisysevent",
+      "hitrace:hitrace_meter",
+      "image_framework:image_native",
+      "ipc:ipc_core",
+      "kv_store:distributeddata_inner",
+      "os_account:libaccountkits",
+      "os_account:os_account_innerkits",
+      "samgr:samgr_proxy",
+      "udmf:udmf_client",
+      "dsoftbus_service_ext:dsoftbus_client_plugin",
+      "dsoftbus:softbus_client",
+      "wifi:wifi_sdk",
+    ]
+    deps = [ "${pasteboard_framework_path}:pasteboard_framework" ]
+    part_name = "pasteboard"
+    subsystem_name = "distributeddatamgr"
+  }
+
+  ohos_unittest("DistributedPasteboardEventTest") {
+    module_out_path = module_output_path
+    sources = [
+      "../src/all_connect_adapter.cpp",
+      "../src/broadcast_manager.cpp",
+      "../src/broadcast_manager_listener.cpp",
+      "../src/clip_para.cpp",
+      "../src/distributed_clip.cpp",
+      "../src/store.cpp",
+      "../src/store_observer.cpp",
+      "../src/sync_callback.cpp",
+      "../src/system_ability_listener.cpp",
+      "distrribute_clip_event_test.cpp",
+      "mock/account_test_common.cpp",
+      "mock/ffrt_timer.cpp",
+    ]
+    configs = [ ":module_private_config" ]
+    cflags = [ "-fno-access-control" ]
+    external_deps = [
+      "access_token:libaccesstoken_sdk",
+      "access_token:libnativetoken",
+      "access_token:libtoken_setproc",
+      "CollaborationFwk:cfwk_allconnect_client",
+      "CollaborationFwk:collaborationfwk_client",
+      "cJSON:cjson",
+      "c_utils:utils",
+      "device_manager:devicemanagersdk",
+      "dsoftbus:softbus_client",
+      "dsoftbus_service_ext:dsoftbus_client_plugin",
+      "eventhandler:libeventhandler",
+      "ffrt:libffrt",
+      "googletest:gmock_main",
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "hisysevent:libhisysevent",
+      "hitrace:hitrace_meter",
+      "ipc:ipc_core",
+      "kv_store:distributeddata_inner",
+      "os_account:libaccountkits",
+      "os_account:os_account_innerkits",
+      "samgr:samgr_proxy",
+      "wifi:wifi_sdk",
+    ]
+    deps = [ "${pasteboard_framework_path}:pasteboard_framework" ]
+    part_name = "pasteboard"
+    subsystem_name = "distributeddatamgr"
+  }
+}
+
+group("unittest") {
+  testonly = true
+  deps = []
+  if (pasteboard_distributed_clip_enabled) {
+    deps += [
+      ":DistributedPasteboardTest",
+      ":DistributedPasteboardPreSyncTest",
+      ":DistributedPasteboardConnectTest",
+      ":DistributedPasteboardEventTest",
+    ]
+  }
+}
