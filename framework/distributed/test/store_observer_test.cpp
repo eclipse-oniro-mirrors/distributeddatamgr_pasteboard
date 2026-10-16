@@ -25,8 +25,6 @@
 #include "common/constant.h"
 #include "utils.h"
 
-#define private public
-
 namespace OHOS::MiscServices {
 using namespace testing::ext;
 using namespace testing;
@@ -266,11 +264,11 @@ HWTEST_F(StoreObserverTest, RequestEventToStringTest001, TestSize.Level2)
 HWTEST_F(StoreObserverTest, GetResponseEventTest001, TestSize.Level2)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetResponseEventTest001 begin");
-    constexpr int32_t INVALID_VALUE = -100;
-    constexpr uint32_t SYNC_INTERVAL = 200; // ms
-    StoreObserver obs(INVALID_VALUE, SYNC_INTERVAL);
+    constexpr int32_t invalidValue = -100;
+    constexpr uint32_t syncInterval = 200; // ms
+    StoreObserver obs(invalidValue, syncInterval);
     ResponseEvent response = obs.GetResponseEvent();
-    EXPECT_EQ(response.result, INVALID_VALUE);
+    EXPECT_EQ(response.result, invalidValue);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetResponseEventTest001 end");
 }
 
@@ -284,12 +282,12 @@ HWTEST_F(StoreObserverTest, GetResponseEventTest001, TestSize.Level2)
 HWTEST_F(StoreObserverTest, GetResponseEventTest002, TestSize.Level2)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetResponseEventTest002 begin");
-    constexpr int32_t INVALID_VALUE = -200;
-    constexpr uint32_t SYNC_INTERVAL = 300; // ms
-    StoreObserver obs(INVALID_VALUE);
-    obs.InitInterval(SYNC_INTERVAL);
+    constexpr int32_t invalidValue = -200;
+    constexpr uint32_t syncInterval = 300; // ms
+    StoreObserver obs(invalidValue);
+    obs.InitInterval(syncInterval);
     ResponseEvent response = obs.GetResponseEvent();
-    EXPECT_EQ(response.result, INVALID_VALUE);
+    EXPECT_EQ(response.result, invalidValue);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetResponseEventTest002 end");
 }
 
