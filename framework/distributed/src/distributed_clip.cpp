@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -51,6 +51,16 @@ const std::map<std::string, uint8_t> DistributedClip::types_ = {
     {MIMETYPE_TEXT_HTML, HTML_BROADCAST},
     {MIMETYPE_PIXELMAP, PIXELMAP_BROADCAST},
 };
+
+namespace {
+void ResetPreSyncPasting(std::shared_ptr<PreSyncInfo> preSyncInfo)
+{
+    if (preSyncInfo) {
+        std::lock_guard<std::mutex> tmpMutex(preSyncInfo->preSyncMutex);
+        preSyncInfo->isPasting = false;
+    }
+}
+} // namespace
 
 DistributedClip &DistributedClip::GetInstance()
 {
@@ -216,10 +226,7 @@ std::pair<int32_t, int32_t> DistributedClip::GetPasteData(const GlobalEvent &eve
         store->GetEntries(query, entries);
     }
     ClearPreSyncCounter(event.deviceId, event.user);
-    if (preSyncInfo) {
-        std::lock_guard<std::mutex> tmpMutex(preSyncInfo->preSyncMutex);
-        preSyncInfo->isPasting = false;
-    }
+    ResetPreSyncPasting(preSyncInfo);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "size=%{public}zu, seqId=%{public}d, deviceId=%{public}.5s",
         entries.size(), event.seqId, event.deviceId.c_str());
     data = Utils::Unmarshal(entries);
@@ -522,6 +529,34 @@ void DistributedClip::SetTypes(GlobalEvent& event, uint8_t typesDescription)
     }
 }
 
+int32_t DistributedClip::DispatchBroadcast(uint32_t version, const std::vector<uint8_t> &exData,
+    const std::vector<uint8_t> &mimeTypes, const GlobalEvent &event, int32_t accountHash,
+    const std::vector<uint8_t> &rawInformation)
+{
+    int32_t ret = BroadcastManager::BROADCAST_OK;
+    if (version >= MIMETYPE_ENABLED_VERSION) {
+        if (exData.size() <= EVENT_DATA_MAX_LENGTH) {
+            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(),
+                ClipPara::MessageLen::LENGTH_DEFAULT, const_cast<uint8_t *>(exData.data()),
+                exData.size(), accountHash);
+        } else {
+            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(),
+                ClipPara::MessageLen::LENGTH_DEFAULT, const_cast<uint8_t *>(mimeTypes.data()),
+                mimeTypes.size(), accountHash);
+        }
+    } else {
+        if (exData.size() <= EVENT_DATA_MAX_LENGTH && !event.isDelay) {
+            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(),
+                ClipPara::MessageLen::LENGTH_DEFAULT, const_cast<uint8_t *>(exData.data()),
+                exData.size(), accountHash);
+        } else {
+            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(),
+                ClipPara::MessageLen::LENGTH_DEFAULT, nullptr, 0, accountHash);
+        }
+    }
+    return ret;
+}
+
 void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::vector<uint8_t> &exData, bool isClear,
     uint32_t version, const std::vector<uint8_t> &mimeTypes)
 {
@@ -531,7 +566,7 @@ void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::v
     auto userId = (event.user == 0) ? Utils::GetCurrentAccountId() : event.user;
     sendInfoBrief.accountHash = Utils::GetAccountHashByUserId(userId);
     sendInfoBrief.dataDescription |= GetTypesDescription(event);
-    if (exData.size() > EVENT_DATA_MAX_LENGTH && version >= MIMETYPE_ENABLED_VERSION){
+    if (exData.size() > EVENT_DATA_MAX_LENGTH && version >= MIMETYPE_ENABLED_VERSION) {
         sendInfoBrief.version = InfoType::MIMETYPE;
     } else if (exData.size() <= EVENT_DATA_MAX_LENGTH && event.isDelay) {
         sendInfoBrief.version = InfoType::DELAY_DATA;
@@ -564,24 +599,8 @@ void DistributedClip::SendBroadcastNotify(const GlobalEvent &event, const std::v
         sendInfoBrief.accountHash);
     int32_t ret = BroadcastManager::BROADCAST_OK;
     auto accountHash = sendInfoBrief.accountHash;
-    if (version >= MIMETYPE_ENABLED_VERSION) {
-        if (exData.size() <= EVENT_DATA_MAX_LENGTH) {
-            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(), ClipPara::MessageLen::LENGTH_DEFAULT,
-                const_cast<uint8_t *>(exData.data()), exData.size(), accountHash);
-        } else {
-            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(), ClipPara::MessageLen::LENGTH_DEFAULT,
-                const_cast<uint8_t *>(mimeTypes.data()), mimeTypes.size(), accountHash);
-        }
-    } else {
-        if (exData.size() <= EVENT_DATA_MAX_LENGTH && !event.isDelay) {
-            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(), ClipPara::MessageLen::LENGTH_DEFAULT,
-                const_cast<uint8_t *>(exData.data()), exData.size(), accountHash);
-        } else {
-            ret = BroadcastManager::GetInstance().SendPasteboardEvent(rawInformation.data(), ClipPara::MessageLen::LENGTH_DEFAULT,
-                nullptr, 0, accountHash);
-        }
-    }
-    
+    ret = DispatchBroadcast(version, exData, mimeTypes, event, accountHash, rawInformation);
+
     if (ret != BroadcastManager::BROADCAST_OK) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SendBroadcastNotify fail, ret=%{public}d, seqId=%{public}d,"
             "dataDescription:%{public}d", ret, seqId, dataDescription);
@@ -624,6 +643,31 @@ bool DistributedClip::IsExpiredBroadcast(uint16_t seqId, const std::string& send
     return false;
 }
 
+bool DistributedClip::HandleClearBroadcast(const SendInfoBrief &sendInfoBrief, const std::string &senderNetworkId,
+    GlobalEvent &event)
+{
+    if ((sendInfoBrief.dataDescription & CLEAR_BROADCAST) == 0) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(topEventMutex_);
+        if (topEvent_.deviceId != senderNetworkId) {
+            return true;
+        }
+    }
+    auto [userId, store] = GetStore(event.user);
+    if (store == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "store is nullptr");
+        return true;
+    }
+    if (!RemoveDirtyData(event, store)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "RemoveDirtyData failed");
+    }
+    event.deviceId = "";
+    SaveTopEvent(event);
+    return true;
+}
+
 void DistributedClip::NotifyDataReceive(const std::string& senderNetworkId, uint8_t* payload, uint32_t dataLen,
     uint8_t *exData, uint32_t exDataLen)
 {
@@ -653,20 +697,7 @@ void DistributedClip::NotifyDataReceive(const std::string& senderNetworkId, uint
     event.deviceId = senderNetworkId;
     event.isDelay = (sendInfoBrief.dataDescription & DELAY_BROADCAST) != 0;
     event.notNeedLink = (sendInfoBrief.dataDescription & NOTLINK_BROADCAST) != 0;
-    if ((sendInfoBrief.dataDescription & CLEAR_BROADCAST) != 0)  {
-        {
-            std::lock_guard<std::mutex> lock(topEventMutex_);
-            if (topEvent_.deviceId != senderNetworkId) {
-                return;
-            }
-        }
-        auto [userId, store] = GetStore(event.user);
-        PASTEBOARD_CHECK_AND_RETURN_LOGE(store != nullptr, PASTEBOARD_MODULE_SERVICE, "store is nullptr");
-        if (!RemoveDirtyData(event, store)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "RemoveDirtyData failed");
-        }
-        event.deviceId = "";
-        SaveTopEvent(event);
+    if (HandleClearBroadcast(sendInfoBrief, senderNetworkId, event)) {
         return;
     }
     bool isExpired = IsExpiredBroadcast(sendInfoBrief.seqId, senderNetworkId, time);
