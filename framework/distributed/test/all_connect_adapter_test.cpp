@@ -46,8 +46,8 @@ void AllConnectAdapterTest::SetUpTestCase(void)
 
 void AllConnectAdapterTest::TearDownTestCase(void)
 {
-    constexpr unsigned int TEAR_DOWN_SLEEP_SEC = 2;
-    sleep(TEAR_DOWN_SLEEP_SEC);
+    constexpr unsigned int tearDownSleepSec = 2;
+    sleep(tearDownSleepSec);
     delete allConnect_;
     allConnect_ = nullptr;
 }
