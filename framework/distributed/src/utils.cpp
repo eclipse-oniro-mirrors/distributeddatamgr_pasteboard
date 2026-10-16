@@ -339,28 +339,32 @@ int64_t Utils::GetBootTimeSeconds(void)
 uint16_t Utils::GetAccountHashByUserId(int32_t userId)
 {
     constexpr size_t HB_SHORT_ACCOUNT_HASH_LEN = 2;
+    constexpr size_t HB_SHORT_ACCOUNT_HASH_BYTE_LEN = HB_SHORT_ACCOUNT_HASH_LEN * 2;
+    constexpr uint8_t HEX_BASE = 10;
+    constexpr uint8_t BITS_PER_NIBBLE = 4;
+    constexpr uint8_t BITS_PER_BYTE = 8;
     AccountSA::OhosAccountInfo info;
     auto ret = AccountSA::OhosAccountKits::GetInstance().GetOsAccountDistributedInfo(userId, info);
     if (ret != ERR_OK) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetOsAccountDistributedInfo failed, ret=%{public}d", ret);
         return 0;
     }
-    if (info.uid_.length() < HB_SHORT_ACCOUNT_HASH_LEN * 2) {
+    if (info.uid_.length() < HB_SHORT_ACCOUNT_HASH_BYTE_LEN) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "uid_ too short, length=%{public}zu", info.uid_.length());
         return 0;
     }
     uint16_t accountHash = 0;
-    for (size_t i = 0; i < HB_SHORT_ACCOUNT_HASH_LEN * 2; i++) {
+    for (size_t i = 0; i < HB_SHORT_ACCOUNT_HASH_BYTE_LEN; i++) {
         char c = info.uid_[i];
         uint8_t nibble = 0;
         if (c >= '0' && c <= '9') {
             nibble = c - '0';
         } else if (c >= 'a' && c <= 'f') {
-            nibble = c - 'a' + 10;
+            nibble = c - 'a' + HEX_BASE;
         } else if (c >= 'A' && c <= 'F') {
-            nibble = c - 'A' + 10;
+            nibble = c - 'A' + HEX_BASE;
         }
-        accountHash = (accountHash << 4) | nibble;
+        accountHash = (accountHash << BITS_PER_NIBBLE) | nibble;
     }
     return accountHash;
 }
@@ -370,7 +374,7 @@ void Utils::FillUidHash(uint8_t* uidHash, uint16_t accountHash)
     if (uidHash == nullptr) {
         return;
     }
-    uidHash[0] = (accountHash >> 8) & 0xFF;
+    uidHash[0] = (accountHash >> BITS_PER_BYTE) & 0xFF;
     uidHash[1] = accountHash & 0xFF;
 }
 
@@ -379,6 +383,6 @@ uint16_t Utils::ExtractAccountHash(const uint8_t* uidHash)
     if (uidHash == nullptr) {
         return 0;
     }
-    return (static_cast<uint16_t>(uidHash[0]) << 8) | static_cast<uint16_t>(uidHash[1]);
+    return (static_cast<uint16_t>(uidHash[0]) << BITS_PER_BYTE) | static_cast<uint16_t>(uidHash[1]);
 }
 } // namespace OHOS::MiscServices

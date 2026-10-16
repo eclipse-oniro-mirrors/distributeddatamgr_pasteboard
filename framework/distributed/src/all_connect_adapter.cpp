@@ -156,7 +156,6 @@ int32_t AllConnectAdapter::ApplyAdvancedResource(const std::string &deviceId)
     auto noExist = applying_.ComputeIfAbsent(deviceId, [] (const std::string &key) {
         return true;
     });
-
     if (!noExist) {
         auto ret = taskMgr_.WaitApplyResult(deviceId);
         PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
@@ -281,7 +280,7 @@ int32_t AllConnectAdapter::ApplyResultTaskManager::WaitApplyResult(const std::st
         auto key = deviceId;
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = dataTasks_.find(key);
-        if (it == dataTasks_.end() || it->second == nullptr) {            
+        if (it == dataTasks_.end() || it->second == nullptr) {
             return ret;
         }
         task = it->second;
