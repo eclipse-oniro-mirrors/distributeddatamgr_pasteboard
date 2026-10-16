@@ -38,6 +38,7 @@ void SyncCallbackTest::SetUp()
 void SyncCallbackTest::TearDown()
 {
     delete callback;
+    callback = nullptr;
 }
 /**
  * @tc.name  : SyncCallbackTest001

@@ -28,8 +28,6 @@
 #include "pasteboard_hilog.h"
 #include "utils.h"
 
-#define private public
-
 namespace OHOS::MiscServices {
 using namespace testing::ext;
 using namespace testing;
@@ -1194,7 +1192,7 @@ HWTEST_F(DistributedClipTest, PreSyncTopEventTest001, TestSize.Level2)
     auto tempPasteboard = std::make_shared<DistributedClip>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t userId =1;
+    int32_t userId = 1;
 
     DistributedClip::GetInstance().PreSyncTopEvent(userId);
 }
