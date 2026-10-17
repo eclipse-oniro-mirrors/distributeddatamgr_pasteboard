@@ -191,13 +191,11 @@ std::pair<int32_t, int32_t> DistributedClip::GetPasteData(const GlobalEvent &eve
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "device is not same account");
         return std::make_pair(0, -1);
     }
-
     int32_t syncTime = -1;
     if (GetExtPasteData(event, data, syncTime)) {
         ClearPreSyncCounter(event.deviceId, event.user);
         return std::make_pair(0, syncTime);
     }
-
     DataQuery query;
     query.KeyPrefix(Utils::GetDataPrefix(event));
     std::unique_lock<decltype(rwMutex_)> write(rwMutex_);
@@ -415,7 +413,6 @@ void DistributedClip::ProcessDelayRequest(const RequestEvent &reqEvent)
         "delay data callback is null");
     PASTEBOARD_CHECK_AND_RETURN_LOGE(delayEntryCallback_ != nullptr, PASTEBOARD_MODULE_SERVICE,
         "delay entry callback is null");
-
     GlobalEvent event;
     {
         std::lock_guard<std::mutex> lock(localTopEventMutex_);
@@ -438,7 +435,6 @@ void DistributedClip::ProcessDelayRequest(const RequestEvent &reqEvent)
         NotifyDelayResponse(reqEvent, static_cast<int32_t>(PasteboardError::E_OK), store);
         return;
     }
-
     std::vector<uint8_t> rawData;
     int32_t result = reqEvent.dataType.empty() ? delayDataCallback_(event, reqEvent.version, rawData) :
         delayEntryCallback_(event, reqEvent.recordId, reqEvent.dataType, rawData);
@@ -461,7 +457,6 @@ void DistributedClip::ProcessDataAndUpdateStore(const RequestEvent &reqEvent, Gl
         auto entries = reqEvent.dataType.empty() ? Utils::Marshal(event, rawData) :
             Utils::Marshal(event, reqEvent.recordId, reqEvent.dataType, rawData);
         store->PutBatch(entries);
-
         std::lock_guard<std::mutex> lock(localTopEventMutex_);
         if (event.seqId == localTopEvent_.seqId) {
             localTopEvent_.isDelay = true;
@@ -727,13 +722,11 @@ void DistributedClip::NotifyDataReceive(const std::string& senderNetworkId, uint
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "version=%{public}d, dataSize=%{public}d, exDataLen=%{public}u",
         sendInfoBrief.version, sendInfoBrief.dataSize, exDataLen);
     bool storeExData = SaveExtData(event, exData, exDataLen);
-
     auto evt = std::make_unique<Event>(Event::EVT_REMOTE_CHANGE);
     EventCenter::GetInstance().PostEvent(std::move(evt));
     if (event.isDelay) {
         return;
     }
-
     if (!storeExData) {
         AddPreSyncMonitor(event.user, senderNetworkId);
     }
@@ -920,18 +913,15 @@ int32_t DistributedClip::DoSync(GlobalEvent &event, const DataQuery &query, uint
     int32_t status = allConnect_.ApplyAdvancedResource(event.deviceId);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(status == AllConnectErrorCode::SUCCESS, status, PASTEBOARD_MODULE_SERVICE,
         "apply recource failed, deviceId=%{public}.5s, ret=%{public}d", event.deviceId.c_str(), status);
-
     status = allConnect_.PublishServiceState(event.deviceId, ServiceStatus::CONNECT_SUCC);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(status == AllConnectErrorCode::SUCCESS, status, PASTEBOARD_MODULE_SERVICE,
         "publish CONNECT_SUCC failed, deviceId=%{public}.5s, ret=%{public}d", event.deviceId.c_str(), status);
-
     if (event.isDelay) {
         status = DoSyncPush(event, localNetworkId, store);
         if (status != static_cast<int32_t>(PasteboardError::E_OK)) {
             return status;
         }
     }
-
     status = DoSyncPull(event, query);
     return status;
 }
@@ -971,7 +961,6 @@ int32_t DistributedClip::DoSyncPush(
         PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "do sync push succ, deviceId=%{public}.5s",
             event.deviceId.c_str());
     } while (false);
-
     store->UnSubscribeKvStore(SUBSCRIBE_TYPE_REMOTE, responseObserver);
     return status;
 }
@@ -1032,16 +1021,13 @@ int32_t DistributedClip::GetPasteDataEntry(const GlobalEvent &event, uint32_t re
     bool isSameAccount = DistributedHardware::DeviceManager::GetInstance().IsSameAccount(event.deviceId);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(isSameAccount, 0, PASTEBOARD_MODULE_SERVICE,
         "invalid account, deviceId:%{public}.5s", event.deviceId.c_str());
-
     DataQuery query;
     query.KeyPrefix(Utils::GetEntryPrefix(event, recordId, utdId));
-
     std::unique_lock<decltype(rwMutex_)> write(rwMutex_);
     auto [userId, store] = GetStore(event.user);
     if (store == nullptr) {
         return 0;
     }
-
     std::vector<Entry> entries;
     store->GetEntries(query, entries);
     GlobalEvent evt = event;
