@@ -371,6 +371,7 @@ uint16_t Utils::GetAccountHashByUserId(int32_t userId)
 
 void Utils::FillUidHash(uint8_t* uidHash, uint16_t accountHash)
 {
+    constexpr uint8_t BITS_PER_BYTE = 8;
     if (uidHash == nullptr) {
         return;
     }
@@ -380,6 +381,7 @@ void Utils::FillUidHash(uint8_t* uidHash, uint16_t accountHash)
 
 uint16_t Utils::ExtractAccountHash(const uint8_t* uidHash)
 {
+    constexpr uint8_t BITS_PER_BYTE = 8;
     if (uidHash == nullptr) {
         return 0;
     }
