@@ -165,7 +165,7 @@ private:
     void FinalizeReceive(GlobalEvent &event);
     static int32_t DispatchBroadcast(uint32_t version, const std::vector<uint8_t> &exData,
         const std::vector<uint8_t> &mimeTypes, const GlobalEvent &event, int32_t accountHash,
-        const std::vector<uint8_t> &rawInformation);
+        std::vector<uint8_t> &rawInformation);
     std::string getAnonymousDeviceID(std::string deviceId);
     static bool RemoveDirtyData(const GlobalEvent &event, std::shared_ptr<Store> store, uint32_t frameNum = 0);
     void DeInit(bool destroy = false);

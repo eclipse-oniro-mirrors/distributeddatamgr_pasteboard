@@ -531,7 +531,7 @@ void DistributedClip::SetTypes(GlobalEvent& event, uint8_t typesDescription)
 
 int32_t DistributedClip::DispatchBroadcast(uint32_t version, const std::vector<uint8_t> &exData,
     const std::vector<uint8_t> &mimeTypes, const GlobalEvent &event, int32_t accountHash,
-    const std::vector<uint8_t> &rawInformation)
+    std::vector<uint8_t> &rawInformation)
 {
     int32_t ret = BroadcastManager::BROADCAST_OK;
     if (version >= MIMETYPE_ENABLED_VERSION) {
