@@ -166,7 +166,8 @@
         ],
         "test": [
           "//foundation/distributeddatamgr/pasteboard/test:unittest",
-          "//foundation/distributeddatamgr/pasteboard/test:fuzztest"
+          "//foundation/distributeddatamgr/pasteboard/test:fuzztest",
+          "//foundation/distributeddatamgr/pasteboard/framework/distributed/test:unittest"
         ]
       },
         "hisysevent_config": [

@@ -20,6 +20,7 @@ config("module_private_config") {
   visibility = [ ":*" ]
   include_dirs = [
     "${pasteboard_root_path}/framework/distributed/include",
+    "${pasteboard_innerkits_path}/include",
     "include",
   ]
 }
@@ -83,7 +84,11 @@ if (pasteboard_distributed_clip_enabled) {
       "wifi:wifi_sdk",
       "dsoftbus_service_ext:dsoftbus_client_plugin",
     ]
-    deps = [ "${pasteboard_framework_path}:pasteboard_framework" ]
+    deps = [
+      "${pasteboard_framework_path}:pasteboard_framework",
+      "${pasteboard_innerkits_path}:pasteboard_client",
+      "${pasteboard_innerkits_path}:pasteboard_data",
+    ]
     part_name = "pasteboard"
     subsystem_name = "distributeddatamgr"
   }
