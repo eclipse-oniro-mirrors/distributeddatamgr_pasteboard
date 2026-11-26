@@ -159,30 +159,11 @@ static void FillCPasteDataRecord(CPasteDataRecord *retPtr, const std::shared_ptr
     retPtr->mimeType = nullptr;
     retPtr->plainText = nullptr;
     retPtr->uri = nullptr;
-    retPtr->pixelMap = ERR_INVALID_INSTANCE_CODE;
-    if (record->GetHtmlTextV0() != nullptr) {
-        std::string resHtmlText = *(record->GetHtmlTextV0());
-        retPtr->htmlText = PasteBoardMallocCString(resHtmlText);
-    }
+    retPtr->pixelMap = 0;
     if (!record->GetMimeType().empty()) {
-        std::string resMimeType = record->GetMimeType();
-        retPtr->mimeType = PasteBoardMallocCString(resMimeType);
+        retPtr->mimeType = PasteBoardMallocCString(record->GetMimeType());
     }
-    if (record->GetPlainTextV0() != nullptr) {
-        std::string resPlainText = *(record->GetPlainTextV0());
-        retPtr->plainText = PasteBoardMallocCString(resPlainText);
-    }
-    if (record->GetUriV0() != nullptr) {
-        std::string resUri = record->GetUriV0()->ToString();
-        retPtr->uri = PasteBoardMallocCString(resUri);
-    }
-    std::shared_ptr<PixelMap> pixelMap = record->GetPixelMapV0();
-    auto nativeImage = FFIData::Create<PixelMapImpl>(move(pixelMap));
-    if (!nativeImage) {
-        retPtr->pixelMap = 0;
-        return;
-    }
-    retPtr->pixelMap = nativeImage->GetID();
+}
 }
 
 RetDataI64 FfiOHOSCreateStringPasteDataRecord(const char *mimeType, const char *value, CPasteDataRecord *retPtr)
@@ -1330,5 +1311,173 @@ RetDataCString FfiOHOSSystemPasteboardGetDataSourceV2(int64_t id)
     return ret;
 }
 }
+
+void FfiOHOSFreePasteDataValue(CPasteDataValue *value)
+{
+    if (value == nullptr) {
+        return;
+    }
+    if (value->valueType != PIXELMAP_VALUE_TYPE) {
+        free(value->value);
+    }
+    value->value = nullptr;
+    value->size = 0;
+    value->pixelMap = 0;
+}
+
+int32_t FfiOHOSPasteDataRecordAddEntry(int64_t id, const CPasteDataEntry *entry)
+{
+    if (entry == nullptr || entry->mimeType == nullptr) {
+        return ERR_CODE_PARAM_INVALID;
+    }
+    auto recordInstance = FFIData::GetData<PasteDataRecordImpl>(id);
+    if (recordInstance == nullptr) {
+        return ERR_INVALID_INSTANCE_CODE;
+    }
+    auto record = recordInstance->GetRealPasteDataRecord();
+    if (record == nullptr) {
+        return ERR_INVALID_INSTANCE_CODE;
+    }
+
+    EntryValue entryValue;
+    switch (entry->valueType) {
+        case STRING_VALUE_TYPE:
+            if (entry->value == nullptr) {
+                return ERR_CODE_PARAM_INVALID;
+            }
+            entryValue = std::string(reinterpret_cast<char *>(entry->value));
+            break;
+        case PIXELMAP_VALUE_TYPE: {
+            if (entry->value == nullptr) {
+                return ERR_CODE_PARAM_INVALID;
+            }
+            auto pixelMapId = *reinterpret_cast<int64_t *>(entry->value);
+            auto pixelMapImpl = FFIData::GetData<PixelMapImpl>(pixelMapId);
+            if (pixelMapImpl == nullptr) {
+                return ERR_INVALID_INSTANCE_CODE;
+            }
+            entryValue = pixelMapImpl->GetRealPixelMap();
+            break;
+        }
+        case ARRAYBUF_VALUE_TYPE: {
+            if (entry->value == nullptr && entry->size > 0) {
+                return ERR_CODE_PARAM_INVALID;
+            }
+            auto ptr = reinterpret_cast<uint8_t *>(entry->value);
+            entryValue = std::vector<uint8_t>(ptr, ptr + entry->size);
+            break;
+        }
+        default:
+            return ERR_CODE_PARAM_INVALID;
+    }
+    auto utdId = CommonUtils::Convert2UtdId(UDMF::UD_BUTT, entry->mimeType);
+    auto pasteDataEntry = std::make_shared<PasteDataEntry>(utdId, std::string(entry->mimeType), entryValue);
+    record->AddEntryByMimeType(entry->mimeType, pasteDataEntry);
+    return SUCCESS_CODE;
+}
+
+RetDataCArrString FfiOHOSPasteDataRecordGetTypes(int64_t id)
+{
+    RetDataCArrString ret = { .code = ERR_INVALID_INSTANCE_CODE, .data = { .head = nullptr, .size = 0 } };
+    auto recordInstance = FFIData::GetData<PasteDataRecordImpl>(id);
+    if (recordInstance == nullptr) {
+        return ret;
+    }
+    auto record = recordInstance->GetRealPasteDataRecord();
+    if (record == nullptr) {
+        return ret;
+    }
+    auto mimeTypes = record->GetMimeTypes();
+    std::vector<std::string> types(mimeTypes.begin(), mimeTypes.end());
+    ret.data.head = VectorToCArrString(types);
+    if (ret.data.head == nullptr) {
+        return ret;
+    }
+    ret.data.size = static_cast<int64_t>(types.size());
+    ret.code = SUCCESS_CODE;
+    return ret;
+}
+
+int32_t FfiOHOSPasteDataRecordGetData(int64_t id, const char *mimeType, CPasteDataValue *retPtr)
+{
+    if (mimeType == nullptr || retPtr == nullptr) {
+        return ERR_CODE_PARAM_INVALID;
+    }
+    auto recordInstance = FFIData::GetData<PasteDataRecordImpl>(id);
+    if (recordInstance == nullptr) {
+        return ERR_INVALID_INSTANCE_CODE;
+    }
+    auto record = recordInstance->GetRealPasteDataRecord();
+    if (record == nullptr) {
+        return ERR_INVALID_INSTANCE_CODE;
+    }
+    auto entry = record->GetEntryByMimeType(mimeType);
+    if (entry == nullptr) {
+        return ERR_CODE_PARAM_INVALID;
+    }
+
+    retPtr->valueType = STRING_VALUE_TYPE;
+    retPtr->value = nullptr;
+    retPtr->size = 0;
+    retPtr->pixelMap = 0;
+    if (strcmp(mimeType, MIMETYPE_TEXT_URI) == 0) {
+        auto uri = entry->ConvertToUri();
+        if (uri == nullptr) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        auto str = uri->ToString();
+        retPtr->value = PasteBoardMallocCString(str);
+        retPtr->size = static_cast<int64_t>(str.size());
+    } else if (strcmp(mimeType, MIMETYPE_TEXT_PLAIN) == 0) {
+        auto str = entry->ConvertToPlainText();
+        if (str == nullptr) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        retPtr->value = PasteBoardMallocCString(*str);
+        retPtr->size = static_cast<int64_t>(str->size());
+    } else if (strcmp(mimeType, MIMETYPE_TEXT_HTML) == 0) {
+        auto str = entry->ConvertToHtml();
+        if (str == nullptr) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        retPtr->value = PasteBoardMallocCString(*str);
+        retPtr->size = static_cast<int64_t>(str->size());
+    } else if (strcmp(mimeType, MIMETYPE_PIXELMAP) == 0) {
+        auto pixelMap = entry->ConvertToPixelMap();
+        if (pixelMap == nullptr) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        auto pixelMapImpl = FFIData::Create<PixelMapImpl>(pixelMap);
+        if (pixelMapImpl == nullptr) {
+            return ERR_INVALID_INSTANCE_CODE;
+        }
+        retPtr->valueType = PIXELMAP_VALUE_TYPE;
+        retPtr->pixelMap = pixelMapImpl->GetID();
+    } else {
+        auto customData = entry->ConvertToCustomData();
+        if (customData == nullptr) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        auto itemData = customData->GetItemData();
+        auto item = itemData.find(mimeType);
+        if (item == itemData.end() || item->second.empty()) {
+            return ERR_CODE_PARAM_INVALID;
+        }
+        auto size = item->second.size();
+        auto buffer = static_cast<uint8_t *>(malloc(size));
+        if (buffer == nullptr) {
+            return ERR_INVALID_VALUE;
+        }
+        if (memcpy_s(buffer, size, item->second.data(), size) != 0) {
+            free(buffer);
+            return ERR_INVALID_VALUE;
+        }
+        retPtr->valueType = ARRAYBUF_VALUE_TYPE;
+        retPtr->value = buffer;
+        retPtr->size = static_cast<int64_t>(size);
+    }
+    return SUCCESS_CODE;
+}
+
 } // namespace CJSystemapi
 } // namespace OHOS
