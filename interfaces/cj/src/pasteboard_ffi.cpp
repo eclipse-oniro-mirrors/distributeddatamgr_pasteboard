@@ -150,7 +150,7 @@ void FfiOHOSFreePasteDataRecord(CPasteDataRecord *record)
     record->uri = nullptr;
 }
 
-static void FillCPasteDataRecord(CPasteDataRecord *retPtr, const std::shared_ptr<PasteDataRecord> &record)
+void FillCPasteDataRecord(CPasteDataRecord *retPtr, std::shared_ptr<PasteDataRecord> record)
 {
     if (retPtr == nullptr || record == nullptr) {
         return;
@@ -159,11 +159,30 @@ static void FillCPasteDataRecord(CPasteDataRecord *retPtr, const std::shared_ptr
     retPtr->mimeType = nullptr;
     retPtr->plainText = nullptr;
     retPtr->uri = nullptr;
-    retPtr->pixelMap = 0;
-    if (!record->GetMimeType().empty()) {
-        retPtr->mimeType = PasteBoardMallocCString(record->GetMimeType());
+    retPtr->pixelMap = ERR_INVALID_INSTANCE_CODE;
+    if (record->GetHtmlTextV0() != nullptr) {
+        std::string resHtmlText = *(record->GetHtmlTextV0());
+        retPtr->htmlText = PasteBoardMallocCString(resHtmlText);
     }
-}
+    if (!record->GetMimeType().empty()) {
+        std::string resMimeType = record->GetMimeType();
+        retPtr->mimeType = PasteBoardMallocCString(resMimeType);
+    }
+    if (record->GetPlainTextV0() != nullptr) {
+        std::string resPlainText = *(record->GetPlainTextV0());
+        retPtr->plainText = PasteBoardMallocCString(resPlainText);
+    }
+    if (record->GetUriV0() != nullptr) {
+        std::string resUri = record->GetUriV0()->ToString();
+        retPtr->uri = PasteBoardMallocCString(resUri);
+    }
+    std::shared_ptr<PixelMap> pixelMap = record->GetPixelMapV0();
+    auto nativeImage = FFIData::Create<PixelMapImpl>(move(pixelMap));
+    if (!nativeImage) {
+        retPtr->pixelMap = 0;
+        return;
+    }
+    retPtr->pixelMap = nativeImage->GetID();
 }
 
 RetDataI64 FfiOHOSCreateStringPasteDataRecord(const char *mimeType, const char *value, CPasteDataRecord *retPtr)
@@ -492,7 +511,7 @@ int32_t FfiOHOSPasteDataGetProperty(int64_t id, CPasteDataProperty *retPtr)
     return SUCCESS_CODE;
 }
 
-static std::vector<std::string> CArrStringToVector(const CArrString &src)
+static std::vector<std::string> CArrStringToVector(CArrString src)
 {
     LOGI("CArrStringToVector start");
     std::vector<std::string> res;
@@ -1065,6 +1084,8 @@ RetDataCString FfiOHOSSystemPasteboardGetDataSource(int64_t id)
 
 static std::shared_ptr<EntryValue> CreateEntryValue(const CPasteDataEntry &entry)
 {
+    constexpr int64_t MAX_BUFFER_SIZE = 100 * 1024 * 1024; // 100MB
+
     switch (entry.valueType) {
         case STRING_VALUE_TYPE: {
             if (entry.value == nullptr) {
@@ -1088,7 +1109,7 @@ static std::shared_ptr<EntryValue> CreateEntryValue(const CPasteDataEntry &entry
             return std::make_shared<EntryValue>(pixelMapImpl->GetRealPixelMap());
         }
         case ARRAYBUF_VALUE_TYPE: {
-            if (entry.value == nullptr || entry.size < 0) {
+            if (entry.value == nullptr || entry.size < 0 || entry.size > MAX_BUFFER_SIZE) {
                 LOGE("[PasteData] CreateEntryValue: invalid arrayBuf, size=%{public}" PRId64, entry.size);
                 return nullptr;
             }
@@ -1109,7 +1130,8 @@ static bool ValidateEntriesAndMimeTypes(const CArrPasteDataEntry *entries)
         return false;
     }
 
-    if (entries->size <= 0 || entries->head == nullptr) {
+    constexpr int64_t MAX_ENTRY_NUM = 512;
+    if (entries->size <= 0 || entries->head == nullptr || entries->size > MAX_ENTRY_NUM) {
         LOGE("[PasteData] ValidateEntriesAndMimeTypes: invalid entries, size=%{public}" PRId64, entries->size);
         return false;
     }
