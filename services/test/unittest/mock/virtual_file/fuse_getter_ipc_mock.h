@@ -36,6 +36,7 @@ public:
     virtual ~IFuseGetterIpc() = default;
     virtual uint32_t GetCallingTokenID() = 0;
     virtual pid_t GetCallingPid() = 0;
+    virtual pid_t GetCallingUid() = 0;
     virtual Security::AccessToken::ATokenTypeEnum GetTokenTypeFlag(
         Security::AccessToken::AccessTokenID tokenId) = 0;
 };
@@ -47,6 +48,7 @@ public:
 
     MOCK_METHOD(uint32_t, GetCallingTokenID, (), (override));
     MOCK_METHOD(pid_t, GetCallingPid, (), (override));
+    MOCK_METHOD(pid_t, GetCallingUid, (), (override));
     MOCK_METHOD(Security::AccessToken::ATokenTypeEnum, GetTokenTypeFlag,
         (Security::AccessToken::AccessTokenID tokenId), (override));
 
