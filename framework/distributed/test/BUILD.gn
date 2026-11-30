@@ -14,8 +14,6 @@
 import("//build/test.gni")
 import("//foundation/distributeddatamgr/pasteboard/pasteboard.gni")
 
-module_output_path = "pasteboard/distributed_clip"
-
 config("module_private_config") {
   visibility = [ ":*" ]
   include_dirs = [
@@ -26,6 +24,8 @@ config("module_private_config") {
 }
 
 if (pasteboard_distributed_clip_enabled) {
+  module_output_path = "pasteboard/distributed_clip"
+
   ohos_unittest("DistributedPasteboardTest") {
     module_out_path = module_output_path
     sources = [
