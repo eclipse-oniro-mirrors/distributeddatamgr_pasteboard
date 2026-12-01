@@ -152,43 +152,31 @@ struct GetDataParams {
     progressSignal: Optional<ProgressSignal>;
 }
 
-enum VirtualItemType: i32 {
-    FILE = 0,
-    DIR = 1
-}
-
-struct VirtualBaseItem {
-    name: String;
-    @readonly type: VirtualItemType;
-    modifyTime: @sts_type("Date") Opaque;
-}
-
-struct VirtualFileItem {
-    @extends base: VirtualBaseItem;
-    id: String;
-    size: Optional<i64>;
-}
-
-union VirtualItem {
-    file: VirtualFileItem;
-    dir: VirtualDirItem;
-}
-
-struct VirtualDirItem {
-    @extends base: VirtualBaseItem;
-    subItems: Optional<Array<VirtualItem>>;
-}
-
 @!sts_inject("""
+export interface VirtualBaseItem {
+    name: string;
+    readonly type: 'file' | 'dir';
+    modifyTime: Date;
+}
+export interface VirtualFileItem extends VirtualBaseItem {
+    id: string;
+    readonly type: 'file';
+    size?: long;
+}
+export interface VirtualDirItem extends VirtualBaseItem {
+    readonly type: 'dir';
+    subItems?: Array<VirtualItemType>;
+}
+export type VirtualItemType = VirtualFileItem | VirtualDirItem;
+export type VirtualFileOnStat = (id: string) => Promise<VirtualFileItem>;
+export type VirtualFileOnRead = (id: string, offset: long, length: int) => Promise<Uint8Array>;
+export type VirtualFileOnCancel = (idList: Array<string>) => Promise<void>;
 export interface VirtualFileInfo {
-    itemInfo: VirtualFileItem | VirtualDirItem;
+    itemInfo: VirtualItemType;
     onStat?: VirtualFileOnStat;
     onRead: VirtualFileOnRead;
     onCancel: VirtualFileOnCancel;
 }
-export type VirtualFileOnStat = (id: string) => Promise<VirtualFileItem>;
-export type VirtualFileOnRead = (id: string, offset: long, length: int) => Promise<Uint8Array>;
-export type VirtualFileOnCancel = (idList: Array<string>) => Promise<void>;
 async function virtualFileOnStatAsync(handler: VirtualFileOnStat, id: string): Promise<VirtualFileItem> {
     return handler(id);
 }

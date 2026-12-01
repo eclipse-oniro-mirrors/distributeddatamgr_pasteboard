@@ -19,6 +19,7 @@
 #include "taihe/runtime.hpp"
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -739,6 +740,112 @@ static bool GetAniLongProperty(ani_env *env, ani_object object, const char *name
     return env->Object_GetPropertyByName_Long(object, name, &value) == ANI_OK;
 }
 
+// Converts a boxed std.core.Long (the ANI projection of the taihe `long` type) to int64_t.
+static bool AniRefToLong(ani_env *env, ani_ref value, int64_t &out)
+{
+    if (IsAniNullOrUndefined(env, static_cast<ani_object>(value))) {
+        return false;
+    }
+    ani_class longClass = nullptr;
+    if (env->FindClass("std.core.Long", &longClass) != ANI_OK) {
+        env->ResetError();
+        return false;
+    }
+    ani_method toLongMethod = nullptr;
+    if (env->Class_FindMethod(longClass, "toLong", ":l", &toLongMethod) != ANI_OK) {
+        env->ResetError();
+        return false;
+    }
+    ani_long longValue = 0;
+    if (env->Object_CallMethod_Long(static_cast<ani_object>(value), toLongMethod, &longValue) != ANI_OK) {
+        env->ResetError();
+        return false;
+    }
+    out = static_cast<int64_t>(longValue);
+    return true;
+}
+
+// Reads an i64 property accepting both the boxed Long projection and a plain number slot.
+static bool GetAniInt64Property(ani_env *env, ani_object object, const char *name, int64_t &value)
+{
+    ani_ref property = nullptr;
+    if (GetAniProperty(env, object, name, property)) {
+        int64_t boxed = 0;
+        if (AniRefToLong(env, property, boxed)) {
+            value = boxed;
+            return true;
+        }
+    }
+    env->ResetError();
+    return GetAniLongProperty(env, object, name, value);
+}
+
+// Reads the VirtualItemType property accepting the enum item projection, the "file"/"dir"
+// string form and the numeric form (aligned with the NAPI layer semantics).
+static bool GetAniItemTypeProperty(ani_env *env, ani_object object, int32_t &value)
+{
+    ani_ref property = nullptr;
+    if (!GetAniProperty(env, object, "type", property) ||
+        IsAniNullOrUndefined(env, static_cast<ani_object>(property))) {
+        return false;
+    }
+    ani_size enumIndex = 0;
+    if (env->EnumItem_GetIndex(static_cast<ani_enum_item>(property), &enumIndex) == ANI_OK) {
+        value = static_cast<int32_t>(enumIndex);
+        return true;
+    }
+    env->ResetError();
+    ani_size strLen = 0;
+    if (env->String_GetUTF8Size(static_cast<ani_string>(property), &strLen) == ANI_OK && strLen <= 8) {
+        char typeStr[9] = { 0 };
+        if (env->String_GetUTF8(static_cast<ani_string>(property), typeStr, sizeof(typeStr), &strLen) == ANI_OK) {
+            if (strcmp(typeStr, "file") == 0) {
+                value = 0;
+                return true;
+            }
+            if (strcmp(typeStr, "dir") == 0) {
+                value = 1;
+                return true;
+            }
+            return false;
+        }
+    }
+    env->ResetError();
+    int64_t numberValue = 0;
+    if (GetAniLongProperty(env, object, "type", numberValue) && (numberValue == 0 || numberValue == 1)) {
+        value = static_cast<int32_t>(numberValue);
+        return true;
+    }
+    return false;
+}
+
+// Reads a Date property as epoch milliseconds, falling back to a plain number slot.
+static bool GetAniDateMsProperty(ani_env *env, ani_object object, const char *name, int64_t &value)
+{
+    ani_ref property = nullptr;
+    if (!GetAniProperty(env, object, name, property) ||
+        IsAniNullOrUndefined(env, static_cast<ani_object>(property))) {
+        return false;
+    }
+    ani_class dateClass = nullptr;
+    if (env->FindClass("std.core.Date", &dateClass) != ANI_OK) {
+        env->ResetError();
+        return false;
+    }
+    ani_method getTimeMethod = nullptr;
+    if (env->Class_FindMethod(dateClass, "getTime", ":d", &getTimeMethod) != ANI_OK) {
+        env->ResetError();
+        return false;
+    }
+    ani_double milliseconds = 0;
+    if (env->Object_CallMethod_Double(static_cast<ani_object>(property), getTimeMethod, &milliseconds) != ANI_OK) {
+        env->ResetError();
+        return GetAniLongProperty(env, object, name, value);
+    }
+    value = static_cast<int64_t>(milliseconds);
+    return true;
+}
+
 static bool GetAniUint8Array(ani_env *env, ani_object object, std::vector<uint8_t> &out)
 {
     ani_int len = 0;
@@ -784,9 +891,14 @@ static bool ParseVirtualFile(ani_env *env, ani_object object, FuseNode &entry)
     ani_ref sizeRef = nullptr;
     if (GetAniProperty(env, object, "size", sizeRef) &&
         !IsAniNullOrUndefined(env, static_cast<ani_object>(sizeRef))) {
-        if (!GetAniLongProperty(env, object, "size", entry.size) || entry.size < 0) {
+        int64_t sizeValue = 0;
+        if (!GetAniInt64Property(env, object, "size", sizeValue)) {
             return false;
         }
+        if (sizeValue < 0) {
+            return false;
+        }
+        entry.size = sizeValue;
     }
     return true;
 }
@@ -806,12 +918,12 @@ static bool ParseVirtualItem(ani_env *env, ani_object object, FuseNode &entry,
         return false;
     }
     int64_t modifyTime = 0;
-    if (GetAniLongProperty(env, object, "modifyTime", modifyTime)) {
+    if (GetAniDateMsProperty(env, object, "modifyTime", modifyTime)) {
         entry.modifyTime = modifyTime;
     }
-    int64_t typeVal = 0;
-    if (GetAniLongProperty(env, object, "type", typeVal)) {
-        entry.type = static_cast<int32_t>(typeVal);
+    int32_t typeValue = 0;
+    if (GetAniItemTypeProperty(env, object, typeValue)) {
+        entry.type = typeValue;
     }
     if (entry.type == 0) {
         return ParseVirtualFile(env, object, entry);
