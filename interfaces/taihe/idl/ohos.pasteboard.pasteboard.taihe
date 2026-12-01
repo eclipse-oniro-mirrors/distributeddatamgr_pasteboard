@@ -56,8 +56,8 @@ enum Pattern: i32 {
 union ValueType {
     string: String;
     arrayBuffer: @arraybuffer Array<u8>;
-    pixelMapOrWant: @sts_type("(image.PixelMap | Want)") Opaque;
     virtualFile: VirtualFileInfo;
+    pixelMapOrWant: @sts_type("(image.PixelMap | Want)") Opaque;
 }
 
 enum VirtualItemType: i32 {
