@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -255,6 +255,61 @@ HWTEST_F(PasteDataTest, AddRecord006, TestSize.Level0)
     EXPECT_TRUE(result.size() == expectUriVec.size());
     EXPECT_TRUE(std::equal(result.begin(), result.end(), expectUriVec.begin(), expectUriVec.end()));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "AddRecord006 end");
+}
+
+/**
+ * @tc.name: IsVirtualFileData001
+ * @tc.desc: IsVirtualFileData should be false for plain data and true once a virtual-file entry exists
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteDataTest, IsVirtualFileData001, TestSize.Level0)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsVirtualFileData001 start");
+    PasteData data;
+    data.AddTextRecord("text");
+    EXPECT_FALSE(data.IsVirtualFileData());
+
+    auto obj = std::make_shared<UDMF::Object>();
+    obj->value_["id"] = std::string("file_001");
+    obj->value_["name"] = std::string("test.txt");
+    obj->value_["size"] = static_cast<int64_t>(1024);
+    auto entry = std::make_shared<PasteDataEntry>("general.virtual-file", obj);
+    PasteDataRecord::Builder builder(MIMETYPE_TEXT_PLAIN);
+    auto record = builder.Build();
+    ASSERT_TRUE(record != nullptr);
+    record->AddEntry("general.virtual-file", entry);
+    data.AddRecord(record);
+    EXPECT_TRUE(data.IsVirtualFileData());
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsVirtualFileData001 end");
+}
+
+/**
+ * @tc.name: IsVirtualFileData002
+ * @tc.desc: IsVirtualFileData should be false for empty data and for non-virtual-file entries
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteDataTest, IsVirtualFileData002, TestSize.Level0)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsVirtualFileData002 start");
+    PasteData emptyData;
+    EXPECT_FALSE(emptyData.IsVirtualFileData());
+
+    auto obj = std::make_shared<UDMF::Object>();
+    obj->value_["id"] = std::string("file_001");
+    obj->value_["name"] = std::string("test.txt");
+    auto entry = std::make_shared<PasteDataEntry>("general.plain-text", obj);
+    PasteDataRecord::Builder builder(MIMETYPE_TEXT_PLAIN);
+    auto record = builder.Build();
+    ASSERT_TRUE(record != nullptr);
+    record->AddEntry("general.plain-text", entry);
+    PasteData data;
+    data.AddRecord(record);
+    EXPECT_FALSE(data.IsVirtualFileData());
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsVirtualFileData002 end");
 }
 
 /**

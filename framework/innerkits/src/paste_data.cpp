@@ -682,6 +682,22 @@ bool PasteData::IsDelayData() const
     return isDelayData_;
 } // LCOV_EXCL_STOP
 
+bool PasteData::IsVirtualFileData() const
+{ // LCOV_EXCL_START
+    constexpr const char *VIRTUAL_FILE_UTD = "general.virtual-file";
+    for (const auto &record : records_) {
+        if (record == nullptr) {
+            continue;
+        }
+        for (const auto &entry : record->GetEntries()) {
+            if (entry != nullptr && entry->GetUtdId() == VIRTUAL_FILE_UTD) {
+                return true;
+            }
+        }
+    }
+    return false;
+} // LCOV_EXCL_STOP
+
 void PasteData::SetDelayRecord(bool isDelay)
 { // LCOV_EXCL_START
     isDelayRecord_ = isDelay;

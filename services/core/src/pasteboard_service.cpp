@@ -2500,7 +2500,7 @@ int32_t PasteboardService::SaveData(const AppInfo &appInfo, PasteData &pasteData
     auto curTime = static_cast<uint64_t>(PasteBoardTime::GetBootTimeMs());
     copyTime_.InsertOrAssign(userId, curTime);
     SetDataExpirationTimer(userId);
-    if (!(pasteData.IsDelayData())) {
+    if (!(pasteData.IsDelayData() || pasteData.IsVirtualFileData())) {
         SetDistributedData(userId, pasteData);
         NotifyObservers(appInfo.bundleName, userId, PasteboardEventStatus::PASTEBOARD_WRITE);
     }
@@ -3215,7 +3215,7 @@ int32_t PasteboardService::SetPasteDataVirtualFile(int32_t userId, int fd, int64
     }
     auto clipData = clips_.Find(appInfo.userId);
     if (clipData.first && clipData.second != nullptr) {
-        HandleVirtualFile(*clipData.second, fuseGetter, appInfo);
+        HandleVirtualFile(*clipData.second, fuseGetter, appInfo, IPCSkeleton::GetCallingPid());
     }
     return ERR_OK;
 }
@@ -3295,7 +3295,7 @@ bool PasteboardService::ProcessVirtualFileEntries(PasteDataRecord &record, uint3
 }
 
 void PasteboardService::HandleVirtualFile(PasteData &pasteData,
-    const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo)
+    const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo, pid_t copierPid)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "HandleVirtualFile called, userId:%{public}d", appInfo.userId);
     bool hasVirtualFile = false;
@@ -3314,8 +3314,8 @@ void PasteboardService::HandleVirtualFile(PasteData &pasteData,
         }
     }
     if (hasVirtualFile && fuseGetter != nullptr) {
-        auto rootNodes = CollectFuseNodeTrees(pasteData, fuseGetter, appInfo, dataId, virtualFileCount);
-        fuse_->SetProvider(appInfo.userId, fuseGetter, dataId, rootNodes);
+        auto rootNodes = CollectFuseNodeTrees(pasteData, fuseGetter, appInfo, dataId, virtualFileCount, copierPid);
+        fuse_->SetProvider(appInfo.userId, fuseGetter, dataId, rootNodes, copierPid);
         fuseGetters_.ComputeIfPresent(appInfo.userId, [&fuseGetter](auto, auto &old) {
             if (old.first != nullptr && old.second != nullptr && old.first != fuseGetter) {
                 old.first->AsObject()->RemoveDeathRecipient(old.second);
@@ -3332,7 +3332,7 @@ void PasteboardService::HandleVirtualFile(PasteData &pasteData,
 
 std::vector<FuseNode> PasteboardService::CollectFuseNodeTrees(const PasteData &pasteData,
     const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo, uint32_t dataId,
-    size_t virtualFileCount)
+    size_t virtualFileCount, pid_t copierPid)
 {
     std::vector<FuseNode> rootNodes;
     size_t collectedCount = 0;

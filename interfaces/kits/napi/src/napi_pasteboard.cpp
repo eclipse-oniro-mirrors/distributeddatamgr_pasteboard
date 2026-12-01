@@ -14,6 +14,7 @@
  */
 
 #include "napi_pasteboard_common.h"
+#include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_napi.h"
 #include "pastedata_record_napi.h"
@@ -34,7 +35,7 @@ using namespace OHOS::Media;
 namespace OHOS {
 namespace MiscServicesNapi {
 
-constexpr size_t MAX_CONCURRENT_FUSE_READS = 8;
+constexpr size_t MAX_CONCURRENT_FUSE_READS = 5;
 constexpr size_t READ_ARG_COUNT = 3;
 constexpr size_t PROMISE_HANDLER_COUNT = 2;
 
@@ -153,7 +154,7 @@ class NapiFuseGetter final : public PasteboardFuseGetterClient {
 public:
     NapiFuseGetter(napi_env env, napi_ref onRead, napi_ref onStat, napi_ref onCancel,
         const FuseNode &rootEntry)
-        : PasteboardFuseGetterClient({}), env_(env), rootEntry_(rootEntry)
+        : PasteboardFuseGetterClient({}), env_(env), rootEntry_(rootEntry), hasOnStat_(onStat != nullptr)
     {
         auto *tsfnCtx = new FuseTsfnContext{env, onRead, onStat, onCancel};
         napi_value name = nullptr;
@@ -230,6 +231,9 @@ public:
             stat.modifyTime = static_cast<int64_t>(entry->modifyTime);
             stat.type = entry->type;
             return ERR_OK;
+        }
+        if (!hasOnStat_) {
+            return FUSE_STAT_NO_CALLBACK;
         }
         if (tsfn_ == nullptr) {
             return ERR_INVALID_VALUE;
@@ -663,6 +667,7 @@ private:
     napi_env env_ = nullptr;
     napi_threadsafe_function tsfn_ = nullptr;
     FuseNode rootEntry_;
+    bool hasOnStat_ = false;
 };
 
 bool IsVirtualFileInfo(napi_env env, napi_value value)

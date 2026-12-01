@@ -114,7 +114,7 @@ void PasteboardFuseManagerTest::SetupAuthorizedContext(int32_t pid)
     fuseMock_->mockContext_.pid = pid;
     fuseMock_->mockContext_.uid = static_cast<uid_t>(pid);
     fuseMock_->mockContext_.private_data = &sessionCtx_;
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(pid);
+    fuse_->authorizedPastePids_[TEST_USER_ID][pid] = static_cast<uid_t>(pid);
     fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(pid));
     EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(&fuseMock_->mockContext_));
 }
@@ -174,7 +174,7 @@ HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_001, TestSize.Level1)
  */
 HWTEST_F(PasteboardFuseManagerTest, SetProvider_001, TestSize.Level1)
 {
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {});
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {}, TEST_PID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
 }
 
@@ -186,7 +186,7 @@ HWTEST_F(PasteboardFuseManagerTest, SetProvider_001, TestSize.Level1)
 HWTEST_F(PasteboardFuseManagerTest, SetProvider_002, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
-    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, {});
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, {}, TEST_PID);
     EXPECT_TRUE(fuse_->HasProvider(TEST_USER_ID));
 }
 
@@ -207,7 +207,7 @@ HWTEST_F(PasteboardFuseManagerTest, HasProvider_001, TestSize.Level1)
  */
 HWTEST_F(PasteboardFuseManagerTest, HasProvider_002, TestSize.Level1)
 {
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {});
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {}, TEST_PID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
 }
 
@@ -220,7 +220,7 @@ HWTEST_F(PasteboardFuseManagerTest, OnProviderDied_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->fdMap_[1001] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, TEST_RECORD_ID, 0};
     fuse_->OnProviderDied(TEST_USER_ID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
@@ -234,7 +234,7 @@ HWTEST_F(PasteboardFuseManagerTest, OnProviderDied_001, TestSize.Level1)
  */
 HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_001, TestSize.Level1)
 {
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
     fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
     EXPECT_EQ(fuse_->authorizedPastePids_[TEST_USER_ID].count(TEST_PID), 0u);
 }
@@ -248,7 +248,7 @@ HWTEST_F(PasteboardFuseManagerTest, OnAged_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->OnAged(TEST_USER_ID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
     EXPECT_EQ(fuse_->rootNodes_.count(TEST_USER_ID), 0u);
@@ -341,7 +341,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_File_001, TestSize.Level1)
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 5000, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct stat stbuf;
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/" + TEST_FILE_NAME;
     int ret = PasteboardFuseManager::StatHandler(path.c_str(), &stbuf, nullptr);
@@ -359,7 +359,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_Dir_001, TestSize.Level1)
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{"", "mydir", 1, -1, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct stat stbuf;
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/mydir";
     int ret = PasteboardFuseManager::StatHandler(path.c_str(), &stbuf, nullptr);
@@ -404,7 +404,7 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_Success_001, TestSize.Level1)
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct fuse_file_info fi{};
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/" + TEST_FILE_NAME;
     int ret = PasteboardFuseManager::OpenHandler(path.c_str(), &fi);
@@ -564,7 +564,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_Root_001, TestSize.Level1)
         {"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}},
         {"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}}
     };
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     int ret = PasteboardFuseManager::ReaddirHandler("/", nullptr,
         reinterpret_cast<void *>(&TestFiller), 0, nullptr, 0);
     EXPECT_EQ(ret, 0);
@@ -676,7 +676,7 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_ToctouSafety_001, TestSize.Level
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct fuse_file_info fi{};
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/" + TEST_FILE_NAME;
     int ret = PasteboardFuseManager::OpenHandler(path.c_str(), &fi);
@@ -701,12 +701,12 @@ HWTEST_F(PasteboardFuseManagerTest, MultiUser_Isolation_001, TestSize.Level1)
     constexpr int32_t PID_B = 2222;
     constexpr uint32_t DATA_ID_A = 1;
     constexpr uint32_t DATA_ID_B = 2;
-    fuse_->authorizedPastePids_[USER_A].insert(PID_A);
-    fuse_->authorizedPastePids_[USER_B].insert(PID_B);
+    fuse_->authorizedPastePids_[USER_A][PID_A] = static_cast<uid_t>(PID_A);
+    fuse_->authorizedPastePids_[USER_B][PID_B] = static_cast<uid_t>(PID_B);
     std::vector<FuseNode> infosA = {{"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}}};
     std::vector<FuseNode> infosB = {{"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(USER_A, nullptr, DATA_ID_A, infosA);
-    fuse_->SetProvider(USER_B, nullptr, DATA_ID_B, infosB);
+    fuse_->SetProvider(USER_A, nullptr, DATA_ID_A, infosA, PID_A);
+    fuse_->SetProvider(USER_B, nullptr, DATA_ID_B, infosB, PID_B);
     PasteboardFuseManager::SessionContext ctxA{ fuse_, USER_A };
     fuseMock_->mockContext_.pid = PID_B;
     fuseMock_->mockContext_.private_data = &ctxA;
@@ -733,11 +733,13 @@ HWTEST_F(PasteboardFuseManagerTest, GetFileInfo_ScopedByUser_001, TestSize.Level
     constexpr uint32_t DATA_ID_A = 1;
     constexpr uint32_t DATA_ID_B = 2;
     constexpr uint32_t SHARED_RECORD_ID = 5;
+    constexpr pid_t COPIER_PID_A = 3100;
+    constexpr pid_t COPIER_PID_B = 3200;
     const std::string SAME_FILE_NAME = "shared.txt";
     std::vector<FuseNode> infosA = {{"shared_file", SAME_FILE_NAME, 0, 111, 0, SHARED_RECORD_ID, {}}};
     std::vector<FuseNode> infosB = {{"shared_file", SAME_FILE_NAME, 0, 222, 0, SHARED_RECORD_ID, {}}};
-    fuse_->SetProvider(USER_A, nullptr, DATA_ID_A, infosA);
-    fuse_->SetProvider(USER_B, nullptr, DATA_ID_B, infosB);
+    fuse_->SetProvider(USER_A, nullptr, DATA_ID_A, infosA, COPIER_PID_A);
+    fuse_->SetProvider(USER_B, nullptr, DATA_ID_B, infosB, COPIER_PID_B);
     std::lock_guard<std::mutex> lock(fuse_->mutex_);
     auto infoA = fuse_->GetFileInfoLocked(USER_A, DATA_ID_A, SHARED_RECORD_ID, SAME_FILE_NAME);
     ASSERT_NE(infoA, nullptr);
@@ -765,7 +767,7 @@ HWTEST_F(PasteboardFuseManagerTest, SetProvider_PopulatesFileInfos_001, TestSize
     getter->stat_.size = 2048;
     getter->stat_.modifyTime = 9000;
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 2048, 9000, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     EXPECT_EQ(fuse_->rootNodes_.count(TEST_USER_ID), 1u);
     EXPECT_EQ(fuse_->rootNodes_[TEST_USER_ID].size(), 1u);
     EXPECT_EQ(fuse_->rootNodes_[TEST_USER_ID][0].id, TEST_FILE_ID);
@@ -787,7 +789,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_DataIdDir_001, TestSize.Level1)
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct stat stbuf;
     std::string path = "/" + std::to_string(TEST_DATA_ID);
     int ret = PasteboardFuseManager::StatHandler(path.c_str(), &stbuf, nullptr);
@@ -807,7 +809,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_DataIdDir_001, TestSize.Level
         {"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}},
         {"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}}
     };
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     std::string path = "/" + std::to_string(TEST_DATA_ID);
     int ret = PasteboardFuseManager::ReaddirHandler(path.c_str(), nullptr,
         reinterpret_cast<void *>(&TestFiller), 0, nullptr, 0);
@@ -903,7 +905,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_RecordIdDir_001, TestSize.Level1
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct stat stbuf;
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/";
     int ret = PasteboardFuseManager::StatHandler(path.c_str(), &stbuf, nullptr);
@@ -948,7 +950,7 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_DirPath_001, TestSize.Level1)
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     struct fuse_file_info fi{};
     std::string path = "/" + std::to_string(TEST_DATA_ID);
     int ret = PasteboardFuseManager::OpenHandler(path.c_str(), &fi);
@@ -983,7 +985,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_RecordIdDir_001, TestSize.Lev
         {"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}},
         {"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}}
     };
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/";
     int ret = PasteboardFuseManager::ReaddirHandler(path.c_str(), nullptr,
         reinterpret_cast<void *>(&TestFiller), 0, nullptr, 0);
@@ -1015,8 +1017,8 @@ HWTEST_F(PasteboardFuseManagerTest, OnAppExit_CopyApp_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos);
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(TEST_PID);
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
     fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
     EXPECT_EQ(fuse_->authorizedPastePids_.count(TEST_USER_ID), 0u);
@@ -1031,11 +1033,59 @@ HWTEST_F(PasteboardFuseManagerTest, OnAppExit_CopyApp_001, TestSize.Level1)
 HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_RemainingPids_001, TestSize.Level1)
 {
     constexpr int32_t OTHER_PID = 5555;
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(TEST_PID);
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(OTHER_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][OTHER_PID] = static_cast<uid_t>(OTHER_PID);
+    fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(TEST_PID));
+    fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(OTHER_PID));
     fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
     EXPECT_EQ(fuse_->authorizedPastePids_[TEST_USER_ID].count(TEST_PID), 0u);
     EXPECT_EQ(fuse_->authorizedPastePids_[TEST_USER_ID].count(OTHER_PID), 1u);
+    EXPECT_EQ(fuse_->authorizedPasteUids_[TEST_USER_ID].count(static_cast<uid_t>(TEST_PID)), 0u);
+    EXPECT_EQ(fuse_->authorizedPasteUids_[TEST_USER_ID].count(static_cast<uid_t>(OTHER_PID)), 1u);
+}
+
+/**
+ * @tc.name: OnAppExit_UnrelatedApp_001
+ * @tc.desc: an unrelated app exit must not tear down the copier's provider or a paster's authorization
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_UnrelatedApp_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID + 1] = static_cast<uid_t>(TEST_PID + 1);
+    fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(TEST_PID + 1));
+    fuse_->OnAppExit(UNAUTHORIZED_PID, TEST_USER_ID);
+    EXPECT_TRUE(fuse_->HasProvider(TEST_USER_ID));
+    EXPECT_EQ(fuse_->authorizedPasteUids_[TEST_USER_ID].count(static_cast<uid_t>(TEST_PID + 1)), 1u);
+    EXPECT_EQ(fuse_->authorizedPastePids_[TEST_USER_ID].count(TEST_PID + 1), 1u);
+}
+
+/**
+ * @tc.name: OnAppExit_PasteApp_SharedUid_001
+ * @tc.desc: the paster uid authorization is dropped only when the last pid of that uid exits
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_SharedUid_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 1024, 0, TEST_RECORD_ID, {}}};
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    constexpr pid_t PID_ONE = 2001;
+    constexpr pid_t PID_TWO = 2002;
+    constexpr uid_t SHARED_UID = 3000;
+    fuse_->authorizedPastePids_[TEST_USER_ID][PID_ONE] = SHARED_UID;
+    fuse_->authorizedPastePids_[TEST_USER_ID][PID_TWO] = SHARED_UID;
+    fuse_->authorizedPasteUids_[TEST_USER_ID].insert(SHARED_UID);
+    fuse_->OnAppExit(PID_ONE, TEST_USER_ID);
+    EXPECT_TRUE(fuse_->HasProvider(TEST_USER_ID));
+    EXPECT_EQ(fuse_->authorizedPasteUids_[TEST_USER_ID].count(SHARED_UID), 1u);
+    EXPECT_EQ(fuse_->authorizedPastePids_[TEST_USER_ID].count(PID_TWO), 1u);
+    fuse_->OnAppExit(PID_TWO, TEST_USER_ID);
+    EXPECT_TRUE(fuse_->HasProvider(TEST_USER_ID));
+    EXPECT_EQ(fuse_->authorizedPasteUids_.count(TEST_USER_ID), 0u);
+    EXPECT_EQ(fuse_->authorizedPastePids_.count(TEST_USER_ID), 0u);
 }
 
 // ===== OnGetData Session-Exists and StopSessionLoop No-Session Branches =====
@@ -1047,7 +1097,7 @@ HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_RemainingPids_001, TestSi
  */
 HWTEST_F(PasteboardFuseManagerTest, OnGetData_SessionExists_001, TestSize.Level1)
 {
-    fuse_->authorizedPastePids_[TEST_USER_ID].insert(TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
     fuse_->fuseSessions_[TEST_USER_ID].running.store(true);
     EXPECT_CALL(*mountMock_, MountUdmfClipFuse(_, _, _)).Times(0);
     int32_t ret = fuse_->OnGetData(TEST_USER_ID);
@@ -1112,7 +1162,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_RecordIdDir_DataIdNotFound_00
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     constexpr uint32_t ABSENT_DATA_ID = 999;
     std::string path = "/" + std::to_string(ABSENT_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID) + "/";
     int ret = PasteboardFuseManager::ReaddirHandler(path.c_str(), nullptr,
@@ -1130,7 +1180,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_RecordIdDir_RecordIdNotFound_
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     constexpr uint32_t ABSENT_RECORD_ID = 888;
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(ABSENT_RECORD_ID) + "/";
     int ret = PasteboardFuseManager::ReaddirHandler(path.c_str(), nullptr,
@@ -1148,7 +1198,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReaddirHandler_DataIdDir_DataIdNotFound_001,
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     constexpr uint32_t ABSENT_DATA_ID = 999;
     std::string path = "/" + std::to_string(ABSENT_DATA_ID);
     int ret = PasteboardFuseManager::ReaddirHandler(path.c_str(), nullptr,
@@ -1166,7 +1216,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_DataIdDir_DataIdNotFound_001, Te
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     constexpr uint32_t ABSENT_DATA_ID = 999;
     struct stat stbuf;
     std::string path = "/" + std::to_string(ABSENT_DATA_ID);
@@ -1184,7 +1234,7 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_RecordIdDir_RecordIdNotFound_001
 {
     SetupAuthorizedContext(TEST_PID);
     std::vector<FuseNode> infos = {{TEST_FILE_ID, TEST_FILE_NAME, 0, 100, 0, TEST_RECORD_ID, {}}};
-    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos);
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
     constexpr uint32_t ABSENT_RECORD_ID = 888;
     struct stat stbuf;
     std::string path = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(ABSENT_RECORD_ID) + "/";

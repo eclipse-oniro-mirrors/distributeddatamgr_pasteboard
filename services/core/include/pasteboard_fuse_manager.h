@@ -74,7 +74,7 @@ public:
     void OnProviderDied(int32_t userId);
     bool HasProvider(int32_t userId);
     void SetProvider(int32_t userId, const sptr<IPasteboardFuseGetter> &provider,
-        uint32_t dataId, const std::vector<FuseNode> &rootNodes);
+        uint32_t dataId, const std::vector<FuseNode> &rootNodes, pid_t copierPid);
 
 private:
     enum SessionState {
@@ -216,13 +216,16 @@ private:
 
     std::mutex mutex_;
     std::map<int32_t, FuseSession> fuseSessions_;
-    std::map<int32_t, std::set<pid_t>> authorizedPastePids_;
+    // pid -> uid of each registered paste caller; the uid authorization is dropped only
+    // when the last pid of that uid exits.
+    std::map<int32_t, std::map<pid_t, uid_t>> authorizedPastePids_;
     // The uid set registered when the paste target calls OnGetData. Authorization is checked
     // against fuse ctx uid (process wide, stable across threads) instead of pid, because the
     // kernel reports the TID of the requesting thread in FUSE requests, which differs from the
     // process pid when the caller reads asynchronously from a worker thread.
     std::map<int32_t, std::set<uid_t>> authorizedPasteUids_;
     std::map<int32_t, sptr<IPasteboardFuseGetter>> providers_;
+    std::map<int32_t, pid_t> providerPids_;
     std::map<int32_t, uint32_t> dataIds_;
     std::map<int32_t, std::vector<FuseNode>> rootNodes_;
     struct FdEntry {
@@ -234,6 +237,7 @@ private:
     };
     std::map<int32_t, FdEntry> fdMap_;
     std::counting_semaphore<SEMAPHORE_MAX_COUNT> readSemaphore_{ SEMAPHORE_MAX_COUNT };
+    std::counting_semaphore<SEMAPHORE_MAX_COUNT> statSemaphore_{ SEMAPHORE_MAX_COUNT };
     std::atomic<int32_t> nextFd_{ FUSE_INIT_FD };
 };
 } // namespace MiscServices

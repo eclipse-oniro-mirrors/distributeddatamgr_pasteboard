@@ -381,10 +381,10 @@ private:
         const sptr<IPasteboardDelayGetter> delayGetter,
         const sptr<IPasteboardEntryGetter> entryGetter, const AppInfo &appInfo);
     void HandleVirtualFile(PasteData &pasteData, const sptr<IPasteboardFuseGetter> &fuseGetter,
-        const AppInfo &appInfo);
+        const AppInfo &appInfo, pid_t copierPid);
     std::vector<FuseNode> CollectFuseNodeTrees(const PasteData &pasteData,
         const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo, uint32_t dataId,
-        size_t virtualFileCount);
+        size_t virtualFileCount, pid_t copierPid);
     std::shared_ptr<FuseNode> BuildFuseNodeTree(const std::shared_ptr<PasteDataEntry> &entry,
         const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo,
         uint32_t dataId, uint32_t recordId);

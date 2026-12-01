@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021 Huawei Device Co., Ltd.
+ * Copyright (C) 2021-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,6 +21,9 @@ namespace OHOS {
 namespace MiscServices {
 constexpr int DIST_DATA_MGR_SYS_ID = 0xd;
 constexpr int PASTEBOARD_ID = 8;
+// Internal OnStat return code: the provider app has not registered an onStat callback,
+// so the service falls back to the initial stat without retrying.
+constexpr int32_t FUSE_STAT_NO_CALLBACK = (DIST_DATA_MGR_SYS_ID << 21) | (PASTEBOARD_ID << 16) | 0x7FFF;
 enum PasteboardModule {
     PASTEBOARD_MODULE_SERVICE_ID = 0x06,
 };
