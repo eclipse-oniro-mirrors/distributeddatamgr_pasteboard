@@ -715,6 +715,23 @@ private:
     FuseNode rootEntry_;
 };
 
+static void MakeVirtualFileEntry(const std::string &mimeType, const FuseNode &rootEntry,
+    std::shared_ptr<PasteDataEntry> &entry)
+{
+    auto obj = std::make_shared<OHOS::UDMF::Object>();
+    obj->value_["id"] = rootEntry.id;
+    obj->value_["name"] = rootEntry.name;
+    obj->value_["size"] = rootEntry.size;
+    obj->value_["modifyTime"] = rootEntry.modifyTime;
+    obj->value_["type"] = rootEntry.type;
+    obj->value_["treeBlob"] = SerializeTree(rootEntry);
+    auto newEntry = std::make_shared<PasteDataEntry>();
+    newEntry->SetUtdId(VIRTUAL_FILE_UTD);
+    newEntry->SetMimeType(mimeType);
+    newEntry->SetValue(obj);
+    entry = newEntry;
+}
+
 } // namespace
 bool BuildVirtualFileEntry(const std::string &mimeType,
     const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
@@ -759,18 +776,7 @@ bool BuildVirtualFileEntry(const std::string &mimeType,
             "Parameter error: failed to create fuse getter");
         return false;
     }
-    auto obj = std::make_shared<OHOS::UDMF::Object>();
-    obj->value_["id"] = rootEntry.id;
-    obj->value_["name"] = rootEntry.name;
-    obj->value_["size"] = rootEntry.size;
-    obj->value_["modifyTime"] = rootEntry.modifyTime;
-    obj->value_["type"] = rootEntry.type;
-    obj->value_["treeBlob"] = SerializeTree(rootEntry);
-    auto newEntry = std::make_shared<PasteDataEntry>();
-    newEntry->SetUtdId(VIRTUAL_FILE_UTD);
-    newEntry->SetMimeType(mimeType);
-    newEntry->SetValue(obj);
-    entry = newEntry;
+    MakeVirtualFileEntry(mimeType, rootEntry, entry);
     fuseGetter = fuseGetterPtr;
     return true;
 }
