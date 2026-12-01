@@ -28,6 +28,7 @@ using namespace testing::ext;
 
 namespace {
 constexpr uint32_t HUGE_LEN = 0xFFFFFFFF;
+constexpr int64_t TEST_MODIFY_TIME = 100;
 
 template <typename T>
 void AppendPod(std::vector<uint8_t> &blob, T val)
@@ -60,7 +61,7 @@ FuseNode BuildFileNode(const std::string &id, const std::string &name, int64_t s
     node.name = name;
     node.type = 0;
     node.size = size;
-    node.modifyTime = 100;
+    node.modifyTime = TEST_MODIFY_TIME;
     return node;
 }
 
@@ -70,7 +71,7 @@ FuseNode BuildDirNode(const std::string &name)
     node.name = name;
     node.type = 1;
     node.size = -1;
-    node.modifyTime = 100;
+    node.modifyTime = TEST_MODIFY_TIME;
     return node;
 }
 
@@ -78,14 +79,14 @@ std::vector<uint8_t> BuildFileBlob(const std::string &id, const std::string &nam
     int64_t size = 10)
 {
     std::vector<uint8_t> blob;
-    AppendNode(blob, id, name, 0, size, 100, 0);
+    AppendNode(blob, id, name, 0, size, TEST_MODIFY_TIME, 0);
     return blob;
 }
 
 std::vector<uint8_t> BuildDirBlob(const std::string &name)
 {
     std::vector<uint8_t> blob;
-    AppendNode(blob, "", name, 1, -1, 100, 0);
+    AppendNode(blob, "", name, 1, -1, TEST_MODIFY_TIME, 0);
     return blob;
 }
 } // namespace
@@ -207,9 +208,9 @@ HWTEST_F(PasteboardVirtualEntryTest, ManyChildrenRoundTripTest008, TestSize.Leve
 
 HWTEST_F(PasteboardVirtualEntryTest, NodeCountLimitTest009, TestSize.Level1)
 {
-    constexpr uint32_t MAX_NODES = 4096;
+    constexpr uint32_t maxNodes = 4096;
     FuseNode root = BuildDirNode("root");
-    for (uint32_t i = 0; i < MAX_NODES - 1; ++i) {
+    for (uint32_t i = 0; i < maxNodes - 1; ++i) {
         root.children.push_back(BuildFileNode("i" + std::to_string(i), "f" + std::to_string(i), 0));
     }
     auto blob = SerializeTree(root);
@@ -222,7 +223,7 @@ HWTEST_F(PasteboardVirtualEntryTest, NodeCountLimitTest009, TestSize.Level1)
 
 HWTEST_F(PasteboardVirtualEntryTest, DepthLimitTest010, TestSize.Level1)
 {
-    constexpr uint32_t MAX_DEPTH = 64;
+    constexpr uint32_t maxDepth = 64;
     auto wrap = [](FuseNode inner, uint32_t levels) {
         for (uint32_t i = 0; i < levels; ++i) {
             FuseNode dir = BuildDirNode("d" + std::to_string(i));
@@ -231,10 +232,10 @@ HWTEST_F(PasteboardVirtualEntryTest, DepthLimitTest010, TestSize.Level1)
         }
         return inner;
     };
-    FuseNode ok = wrap(BuildFileNode("leaf", "leaf.txt", 1), MAX_DEPTH);
+    FuseNode ok = wrap(BuildFileNode("leaf", "leaf.txt", 1), maxDepth);
     EXPECT_NE(DeserializeTree(SerializeTree(ok)), nullptr);
 
-    FuseNode deep = wrap(BuildFileNode("leaf", "leaf.txt", 1), MAX_DEPTH + 1);
+    FuseNode deep = wrap(BuildFileNode("leaf", "leaf.txt", 1), maxDepth + 1);
     EXPECT_EQ(DeserializeTree(SerializeTree(deep)), nullptr);
 }
 

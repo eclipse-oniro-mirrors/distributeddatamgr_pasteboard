@@ -88,6 +88,7 @@ private:
     void StopSessionLoop(int32_t userId);
     void LoopMain(int32_t userId);
     int32_t RegisterPasteCallerLocked(int32_t userId, pid_t pid, uid_t callingUid);
+    void RemoveCallerAuthorizationLocked(int32_t userId, std::map<pid_t, uid_t> &pidMap, pid_t pid);
     void CleanupCopyAppLocked(int32_t userId);
     bool CleanupPasteAppLocked(pid_t pid, int32_t userId);
     void CleanupLocked(int32_t userId);

@@ -87,18 +87,8 @@ bool ReadString(const std::vector<uint8_t> &buf, size_t &offset, std::string &va
     return true;
 }
 
-bool DeserializeNode(const std::vector<uint8_t> &buf, size_t &offset,
-    FuseNode &node, uint32_t depth, uint32_t &count)
+bool ValidateNodeFields(const FuseNode &node)
 {
-    if (depth > MAX_VIRTUAL_FILE_DEPTH || count >= MAX_VIRTUAL_FILE_COUNT) {
-        return false;
-    }
-    ++count;
-    if (!ReadString(buf, offset, node.id) || !ReadString(buf, offset, node.name) ||
-        !ReadPod(buf, offset, node.type) || !ReadPod(buf, offset, node.size) ||
-        !ReadPod(buf, offset, node.modifyTime)) {
-        return false;
-    }
     if (node.type != 0 && node.type != 1) {
         return false;
     }
@@ -111,7 +101,22 @@ bool DeserializeNode(const std::vector<uint8_t> &buf, size_t &offset,
     if (node.type == 0 && node.id.empty()) {
         return false;
     }
-    if (node.type == 0 && node.size < 0) {
+    return node.type != 0 || node.size >= 0;
+}
+
+bool DeserializeNode(const std::vector<uint8_t> &buf, size_t &offset,
+    FuseNode &node, uint32_t depth, uint32_t &count)
+{
+    if (depth > MAX_VIRTUAL_FILE_DEPTH || count >= MAX_VIRTUAL_FILE_COUNT) {
+        return false;
+    }
+    ++count;
+    if (!ReadString(buf, offset, node.id) || !ReadString(buf, offset, node.name) ||
+        !ReadPod(buf, offset, node.type) || !ReadPod(buf, offset, node.size) ||
+        !ReadPod(buf, offset, node.modifyTime)) {
+        return false;
+    }
+    if (!ValidateNodeFields(node)) {
         return false;
     }
     uint32_t childCount = 0;

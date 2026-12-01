@@ -404,6 +404,27 @@ void PasteboardFuseManager::CleanupCopyAppLocked(int32_t userId)
     CleanupLocked(userId);
 }
 
+void PasteboardFuseManager::RemoveCallerAuthorizationLocked(int32_t userId,
+    std::map<pid_t, uid_t> &pidMap, pid_t pid)
+{
+    auto pidIt = pidMap.find(pid);
+    if (pidIt == pidMap.end()) {
+        return;
+    }
+    uid_t uid = pidIt->second;
+    pidMap.erase(pidIt);
+    bool uidStillUsed = false;
+    for (const auto &caller : pidMap) {
+        if (caller.second == uid) {
+            uidStillUsed = true;
+            break;
+        }
+    }
+    if (!uidStillUsed) {
+        authorizedPasteUids_[userId].erase(uid);
+    }
+}
+
 bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CleanupPasteAppLocked pid:%{public}d, userId:%{public}d",
@@ -412,21 +433,7 @@ bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
     auto userIt = authorizedPastePids_.find(userId);
     if (userIt != authorizedPastePids_.end()) {
         auto &pidMap = userIt->second;
-        auto pidIt = pidMap.find(pid);
-        if (pidIt != pidMap.end()) {
-            uid_t uid = pidIt->second;
-            pidMap.erase(pidIt);
-            bool uidStillUsed = false;
-            for (const auto &caller : pidMap) {
-                if (caller.second == uid) {
-                    uidStillUsed = true;
-                    break;
-                }
-            }
-            if (!uidStillUsed) {
-                authorizedPasteUids_[userId].erase(uid);
-            }
-        }
+        RemoveCallerAuthorizationLocked(userId, pidMap, pid);
         if (pidMap.empty()) {
             authorizedPastePids_.erase(userId);
             authorizedPasteUids_.erase(userId);
