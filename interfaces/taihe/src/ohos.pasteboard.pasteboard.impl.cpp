@@ -1505,27 +1505,29 @@ ohos::pasteboard::pasteboard::ProgressSignal getProgressSignal()
 
 ohos::pasteboard::pasteboard::VirtualBaseItem createDefaultVirtualBaseItem()
 {
-    return ohos::pasteboard::pasteboard::VirtualBaseItem{"",
-        ohos::pasteboard::pasteboard::VirtualItemType::FILE, 0};
+    using VType = ohos::pasteboard::pasteboard::VirtualItemType;
+    return ohos::pasteboard::pasteboard::VirtualBaseItem{"", VType{VType::key_t::FILE}, 0};
 }
 
 ohos::pasteboard::pasteboard::VirtualFileItem createDefaultVirtualFileItem()
 {
-    return ohos::pasteboard::pasteboard::VirtualFileItem{{"", 
-        ohos::pasteboard::pasteboard::VirtualItemType::FILE, 0}, "", {}};
+    using VType = ohos::pasteboard::pasteboard::VirtualItemType;
+    return ohos::pasteboard::pasteboard::VirtualFileItem{
+        {"", VType{VType::key_t::FILE}, 0}, "", {}};
 }
 
 ohos::pasteboard::pasteboard::VirtualDirItem createDefaultVirtualDirItem()
 {
-    return ohos::pasteboard::pasteboard::VirtualDirItem{{"", 
-        ohos::pasteboard::pasteboard::VirtualItemType::DIR, 0}, {}};
+    using VType = ohos::pasteboard::pasteboard::VirtualItemType;
+    return ohos::pasteboard::pasteboard::VirtualDirItem{
+        {"", VType{VType::key_t::DIR}, 0}, {}};
 }
 
 ohos::pasteboard::pasteboard::VirtualFileInfo createDefaultVirtualFileInfo()
 {
     return ohos::pasteboard::pasteboard::VirtualFileInfo{
         ohos::pasteboard::pasteboard::VirtualItem::make_file(
-            createDefaultVirtualFileItem()), 0, 0, 0};
+            createDefaultVirtualFileItem()), {}, 0, 0};
 }
 } // namespace
 
