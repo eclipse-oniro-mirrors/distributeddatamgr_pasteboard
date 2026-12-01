@@ -733,21 +733,46 @@ static void MakeVirtualFileEntry(const std::string &mimeType, const FuseNode &ro
     entry = newEntry;
 }
 
+static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node)
+{
+    if (item.holds_file()) {
+        const auto &file = item.get_file_ref();
+        node.id = file.id;
+        node.name = file.base.name;
+        node.type = static_cast<int32_t>(file.base.type.get_key());
+        node.size = file.size.value_or(-1);
+        node.modifyTime = static_cast<int64_t>(file.base.modifyTime);
+        return true;
+    }
+    if (item.holds_dir()) {
+        const auto &dir = item.get_dir_ref();
+        node.name = dir.base.name;
+        node.type = 1;
+        node.size = -1;
+        node.modifyTime = static_cast<int64_t>(dir.base.modifyTime);
+        if (dir.subItems.has_value()) {
+            for (const auto &child : dir.subItems.value()) {
+                FuseNode childNode;
+                if (!ConvertVirtualItem(child, childNode)) {
+                    return false;
+                }
+                node.children.emplace_back(std::move(childNode));
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 bool BuildVirtualFileEntry(const std::string &mimeType,
     const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
     std::shared_ptr<PasteDataEntry> &entry, OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
 {
     ani_env *env = taihe::get_env();
-    auto itemInfo = reinterpret_cast<ani_object>(vfi.itemInfo);
     auto onRead = reinterpret_cast<ani_object>(vfi.onRead);
     auto onCancel = reinterpret_cast<ani_object>(vfi.onCancel);
     auto onStat = vfi.onStat.has_value() ? reinterpret_cast<ani_object>(vfi.onStat.value()) : nullptr;
-    if (itemInfo == nullptr) {
-        taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-            "Parameter error: itemInfo is required");
-        return false;
-    }
     if (onRead == nullptr) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: onRead is required");
@@ -759,8 +784,7 @@ bool BuildVirtualFileEntry(const std::string &mimeType,
         return false;
     }
     FuseNode rootEntry;
-    uint32_t itemCount = 0;
-    if (!ParseVirtualItem(env, itemInfo, rootEntry, 0, itemCount)) {
+    if (!ConvertVirtualItem(vfi.itemInfo, rootEntry)) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: itemInfo is invalid");
         return false;

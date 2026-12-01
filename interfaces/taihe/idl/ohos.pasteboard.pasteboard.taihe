@@ -88,7 +88,7 @@ struct VirtualDirItem {
 }
 
 struct VirtualFileInfo {
-    itemInfo: @sts_type("VirtualItem") Opaque;
+    itemInfo: VirtualItem;
     @optional onStat: Optional<@sts_type("VirtualFileOnStat") Opaque>;
     onRead: @sts_type("VirtualFileOnRead") Opaque;
     onCancel: @sts_type("VirtualFileOnCancel") Opaque;
