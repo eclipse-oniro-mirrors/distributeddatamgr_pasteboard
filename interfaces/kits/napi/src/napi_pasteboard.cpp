@@ -948,6 +948,13 @@ static bool ExtractVirtualFileCallbacks(napi_env env, napi_value vfiValue, napi_
         napi_throw_error(env, "401", "Parameter error: onRead is required");
         return false;
     }
+    napi_valuetype onCancelType = napi_undefined;
+    napi_typeof(env, onCancel, &onCancelType);
+    if (onCancelType != napi_function) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "onCancel is required and must be a function");
+        napi_throw_error(env, "401", "Parameter error: onCancel is required");
+        return false;
+    }
     napi_valuetype itemInfoType = napi_undefined;
     napi_typeof(env, itemInfo, &itemInfoType);
     if (itemInfoType != napi_object) {

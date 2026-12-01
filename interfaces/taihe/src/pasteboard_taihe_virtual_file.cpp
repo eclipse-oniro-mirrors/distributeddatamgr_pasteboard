@@ -735,6 +735,11 @@ bool BuildVirtualFileEntry(const std::string &mimeType,
             "Parameter error: onRead is required");
         return false;
     }
+    if (onCancel == nullptr) {
+        taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+            "Parameter error: onCancel is required");
+        return false;
+    }
     FuseNode rootEntry;
     uint32_t itemCount = 0;
     if (!ParseVirtualItem(env, itemInfo, rootEntry, 0, itemCount)) {
