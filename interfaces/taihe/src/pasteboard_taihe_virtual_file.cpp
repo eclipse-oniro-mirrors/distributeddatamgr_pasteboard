@@ -733,6 +733,8 @@ static void MakeVirtualFileEntry(const std::string &mimeType, const FuseNode &ro
     entry = newEntry;
 }
 
+static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node);
+static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node);
 static bool ConvertFileNode(const ::ohos::pasteboard::pasteboard::VirtualFileItem &file, FuseNode &node)
 {
     node.id = file.id;
@@ -741,6 +743,17 @@ static bool ConvertFileNode(const ::ohos::pasteboard::pasteboard::VirtualFileIte
     node.size = file.size.value_or(-1);
     node.modifyTime = static_cast<int64_t>(file.base.modifyTime);
     return true;
+}
+
+static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node)
+{
+    if (item.holds_file()) {
+        return ConvertFileNode(item.get_file_ref(), node);
+    }
+    if (item.holds_dir()) {
+        return ConvertDirChildren(item.get_dir_ref(), node);
+    }
+    return false;
 }
 
 static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node)
@@ -760,17 +773,6 @@ static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirI
         node.children.emplace_back(std::move(childNode));
     }
     return true;
-}
-
-static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node)
-{
-    if (item.holds_file()) {
-        return ConvertFileNode(item.get_file_ref(), node);
-    }
-    if (item.holds_dir()) {
-        return ConvertDirChildren(item.get_dir_ref(), node);
-    }
-    return false;
 }
 
 } // namespace

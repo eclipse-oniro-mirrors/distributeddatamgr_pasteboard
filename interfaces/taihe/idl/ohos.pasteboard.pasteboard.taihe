@@ -72,12 +72,18 @@ struct VirtualBaseItem {
     modifyTime: @sts_type("Date") Opaque;
 }
 
+@rename @constructor("VirtualBaseItem")
+function createDefaultVirtualBaseItem(): VirtualBaseItem;
+
 @class
 struct VirtualFileItem {
     @extends base: VirtualBaseItem;
     id: String;
     size: Optional<i64>;
 }
+
+@rename @constructor("VirtualFileItem")
+function createDefaultVirtualFileItem(): VirtualFileItem;
 
 union VirtualItem {
     file: VirtualFileItem;
@@ -90,12 +96,19 @@ struct VirtualDirItem {
     subItems: Optional<Array<VirtualItem>>;
 }
 
+@rename @constructor("VirtualDirItem")
+function createDefaultVirtualDirItem(): VirtualDirItem;
+
+@class
 struct VirtualFileInfo {
     itemInfo: VirtualItem;
     @optional onStat: Optional<@sts_type("VirtualFileOnStat") Opaque>;
     onRead: @sts_type("VirtualFileOnRead") Opaque;
     onCancel: @sts_type("VirtualFileOnCancel") Opaque;
 }
+
+@rename @constructor("VirtualFileInfo")
+function createDefaultVirtualFileInfo(): VirtualFileInfo;
 
 struct PasteDataProperty {
     additions: @sts_type("Record<String, RecordData>") Opaque;

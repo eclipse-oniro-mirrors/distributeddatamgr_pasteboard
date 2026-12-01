@@ -1502,6 +1502,31 @@ ohos::pasteboard::pasteboard::ProgressSignal getProgressSignal()
 {
     return taihe::make_holder<ProgressSignalImpl, ::ohos::pasteboard::pasteboard::ProgressSignal>();
 }
+
+ohos::pasteboard::pasteboard::VirtualBaseItem createDefaultVirtualBaseItem()
+{
+    return ohos::pasteboard::pasteboard::VirtualBaseItem{"",
+        ohos::pasteboard::pasteboard::VirtualItemType::FILE, 0};
+}
+
+ohos::pasteboard::pasteboard::VirtualFileItem createDefaultVirtualFileItem()
+{
+    return ohos::pasteboard::pasteboard::VirtualFileItem{{"", 
+        ohos::pasteboard::pasteboard::VirtualItemType::FILE, 0}, "", {}};
+}
+
+ohos::pasteboard::pasteboard::VirtualDirItem createDefaultVirtualDirItem()
+{
+    return ohos::pasteboard::pasteboard::VirtualDirItem{{"", 
+        ohos::pasteboard::pasteboard::VirtualItemType::DIR, 0}, {}};
+}
+
+ohos::pasteboard::pasteboard::VirtualFileInfo createDefaultVirtualFileInfo()
+{
+    return ohos::pasteboard::pasteboard::VirtualFileInfo{
+        ohos::pasteboard::pasteboard::VirtualItem::make_file(
+            createDefaultVirtualFileItem()), 0, 0, 0};
+}
 } // namespace
 
 // Since these macros are auto-generate, lint will cause false positive.
@@ -1515,4 +1540,8 @@ TH_EXPORT_CPP_API_PasteDataRecordTransferDynamicImpl(PasteDataRecordTransferDyna
 TH_EXPORT_CPP_API_GetSystemPasteboard(GetSystemPasteboard);
 TH_EXPORT_CPP_API_CreateRecord(CreateRecord);
 TH_EXPORT_CPP_API_getProgressSignal(getProgressSignal);
+TH_EXPORT_CPP_API_createDefaultVirtualBaseItem(createDefaultVirtualBaseItem);
+TH_EXPORT_CPP_API_createDefaultVirtualFileItem(createDefaultVirtualFileItem);
+TH_EXPORT_CPP_API_createDefaultVirtualDirItem(createDefaultVirtualDirItem);
+TH_EXPORT_CPP_API_createDefaultVirtualFileInfo(createDefaultVirtualFileInfo);
 // NOLINTEND
