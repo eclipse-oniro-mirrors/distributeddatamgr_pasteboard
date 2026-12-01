@@ -65,12 +65,14 @@ enum VirtualItemType: i32 {
     DIR = 1
 }
 
+@class
 struct VirtualBaseItem {
     name: String;
     @readonly type: VirtualItemType;
     modifyTime: @sts_type("Date") Opaque;
 }
 
+@class
 struct VirtualFileItem {
     @extends base: VirtualBaseItem;
     id: String;
@@ -82,6 +84,7 @@ union VirtualItem {
     dir: VirtualDirItem;
 }
 
+@class
 struct VirtualDirItem {
     @extends base: VirtualBaseItem;
     subItems: Optional<Array<VirtualItem>>;
