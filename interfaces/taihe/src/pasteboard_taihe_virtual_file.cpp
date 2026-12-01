@@ -173,7 +173,8 @@ static bool GetAniItemTypeProperty(ani_env *env, ani_object object, int32_t &val
     }
     env->ResetError();
     ani_size strLen = 0;
-    if (env->String_GetUTF8Size(static_cast<ani_string>(property), &strLen) == ANI_OK && strLen <= MAX_TYPE_NAME_LENGTH) {
+    if (env->String_GetUTF8Size(static_cast<ani_string>(property), &strLen) == ANI_OK &&
+        strLen <= MAX_TYPE_NAME_LENGTH) {
         char typeStr[MAX_TYPE_NAME_LENGTH + 1] = { 0 };
         if (env->String_GetUTF8(static_cast<ani_string>(property), typeStr, sizeof(typeStr), &strLen) == ANI_OK) {
             if (strcmp(typeStr, "file") == 0) {
