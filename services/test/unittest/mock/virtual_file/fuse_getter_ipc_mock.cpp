@@ -53,6 +53,15 @@ pid_t IPCSkeleton::GetCallingPid()
     }
     return mock->GetCallingPid();
 }
+
+pid_t IPCSkeleton::GetCallingUid()
+{
+    auto mock = FuseGetterIpcMock::GetMock();
+    if (mock == nullptr) {
+        return 0;
+    }
+    return mock->GetCallingUid();
+}
 } // namespace OHOS
 
 namespace OHOS {

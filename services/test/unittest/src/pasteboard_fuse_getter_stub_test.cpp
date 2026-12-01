@@ -44,6 +44,7 @@ constexpr int32_t TEST_LENGTH = 16;
 const std::string TEST_ID = "fuse_record_id";
 const std::u16string MISMATCH_DESCRIPTOR = u"ohos.miscservices.pasteboard.mismatch";
 constexpr uint32_t UNKNOWN_CODE = 9999; // not present in PasteboardFuseGetterInterfaceCode
+constexpr pid_t CLIPBOARD_UID = 3816;
 
 // Configure the IPC mock so IsNativeCallingToken() returns true: a non-zero
 // token id whose token type flag is TOKEN_NATIVE. This exercises the branch
@@ -52,6 +53,7 @@ void SetupNativeToken(FuseGetterIpcMock &mock)
 {
     EXPECT_CALL(mock, GetCallingTokenID()).WillRepeatedly(Return(NATIVE_TOKEN_ID));
     EXPECT_CALL(mock, GetTokenTypeFlag(NATIVE_TOKEN_ID)).WillRepeatedly(Return(ATokenTypeEnum::TOKEN_NATIVE));
+    EXPECT_CALL(mock, GetCallingUid()).WillRepeatedly(Return(CLIPBOARD_UID));
 }
 } // namespace
 
