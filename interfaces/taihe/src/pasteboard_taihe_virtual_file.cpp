@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "concurrency_helpers.h"
+#include "ohos.pasteboard.pasteboard.proj.hpp"
 #include "pasteboard_client.h"
 #include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
@@ -339,27 +340,34 @@ static bool ParseVirtualDirectory(ani_env *env, ani_object object, FuseNode &ent
 
 class PasteboardFuseGetterTaihe final : public PasteboardFuseGetterClient {
 public:
-    static OHOS::sptr<PasteboardFuseGetterTaihe> Create(ani_env *env, ani_object provider,
-        const FuseNode &rootEntry)
+    static OHOS::sptr<PasteboardFuseGetterTaihe> Create(ani_env *env, ani_object onStat, ani_object onRead,
+        ani_object onCancel, const FuseNode &rootEntry)
     {
-        if (env == nullptr || provider == nullptr) {
+        if (env == nullptr || onRead == nullptr) {
             return nullptr;
         }
         ani_vm *vm = nullptr;
-        ani_ref providerRef = nullptr;
-        if (env->GetVM(&vm) != ANI_OK || vm == nullptr ||
-            env->GlobalReference_Create(provider, &providerRef) != ANI_OK) {
+        if (env->GetVM(&vm) != ANI_OK || vm == nullptr) {
+            return nullptr;
+        }
+        ani_ref onStatRef = nullptr;
+        ani_ref onReadRef = nullptr;
+        ani_ref onCancelRef = nullptr;
+        if ((onStat != nullptr && env->GlobalReference_Create(onStat, &onStatRef) != ANI_OK) ||
+            env->GlobalReference_Create(onRead, &onReadRef) != ANI_OK ||
+            (onCancel != nullptr && env->GlobalReference_Create(onCancel, &onCancelRef) != ANI_OK)) {
+            ReleaseGlobalRefs(env, onStatRef, onReadRef, onCancelRef);
             return nullptr;
         }
         auto workerId = arkts::concurrency_helpers::GetWorkerId(env);
         if (workerId < 0) {
-            env->GlobalReference_Delete(providerRef);
+            ReleaseGlobalRefs(env, onStatRef, onReadRef, onCancelRef);
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Get virtual file provider worker id failed");
             return nullptr;
         }
-        auto *stub = new (std::nothrow) PasteboardFuseGetterTaihe(vm, providerRef, workerId);
+        auto *stub = new (std::nothrow) PasteboardFuseGetterTaihe(vm, onStatRef, onReadRef, onCancelRef, workerId);
         if (stub == nullptr) {
-            env->GlobalReference_Delete(providerRef);
+            ReleaseGlobalRefs(env, onStatRef, onReadRef, onCancelRef);
             return nullptr;
         }
         stub->rootEntry_ = rootEntry;
@@ -370,8 +378,8 @@ public:
     {
         ScopedAniEnv scopedEnv(vm_);
         ani_env *env = scopedEnv.Get();
-        if (env != nullptr && providerRef_ != nullptr) {
-            env->GlobalReference_Delete(providerRef_);
+        if (env != nullptr) {
+            ReleaseGlobalRefs(env, onStatRef_, onReadRef_, onCancelRef_);
         }
     }
 
@@ -412,6 +420,9 @@ public:
         if (entry != nullptr && (entry->IsDir() || entry->size >= 0)) {
             FillStatFromNode(*entry, stat);
             return OHOS::ERR_OK;
+        }
+        if (onStatRef_ == nullptr) {
+            return FUSE_STAT_NO_CALLBACK;
         }
         if (!IsValidFileId(id)) {
             return OHOS::ERR_INVALID_VALUE;
@@ -458,7 +469,9 @@ private:
         FuseNode entry;
         std::vector<uint8_t> bytes;
         ani_vm *vm{ nullptr };
-        ani_ref providerRef{ nullptr };
+        ani_ref onStatRef{ nullptr };
+        ani_ref onReadRef{ nullptr };
+        ani_ref onCancelRef{ nullptr };
         std::mutex mutex;
         std::condition_variable condition;
         bool done{ false };
@@ -469,23 +482,32 @@ private:
         std::shared_ptr<Request> request;
     };
 
-    PasteboardFuseGetterTaihe(ani_vm *vm, ani_ref providerRef,
+    PasteboardFuseGetterTaihe(ani_vm *vm, ani_ref onStatRef, ani_ref onReadRef, ani_ref onCancelRef,
         arkts::concurrency_helpers::AniWorkerId workerId)
-        : PasteboardFuseGetterClient({}), vm_(vm), providerRef_(providerRef), workerId_(workerId) {}
+        : PasteboardFuseGetterClient({}), vm_(vm), onStatRef_(onStatRef), onReadRef_(onReadRef),
+          onCancelRef_(onCancelRef), workerId_(workerId) {}
 
-    struct CallbackFunction {
-        ani_ref callback = nullptr;
-        ani_function function = nullptr;
-    };
+    static void ReleaseGlobalRefs(ani_env *env, ani_ref &onStatRef, ani_ref &onReadRef, ani_ref &onCancelRef)
+    {
+        if (onStatRef != nullptr) {
+            env->GlobalReference_Delete(onStatRef);
+            onStatRef = nullptr;
+        }
+        if (onReadRef != nullptr) {
+            env->GlobalReference_Delete(onReadRef);
+            onReadRef = nullptr;
+        }
+        if (onCancelRef != nullptr) {
+            env->GlobalReference_Delete(onCancelRef);
+            onCancelRef = nullptr;
+        }
+    }
 
-    static bool FindCallbackFunction(ani_env *env, ani_ref providerRef, const char *callbackName,
-        const char *functionName, CallbackFunction &result)
+    static bool FindBridgeFunction(ani_env *env, const char *functionName, ani_function &function)
     {
         ani_namespace nameSpace = nullptr;
-        return GetAniProperty(env, static_cast<ani_object>(providerRef), callbackName, result.callback) &&
-               !IsAniNullOrUndefined(env, static_cast<ani_object>(result.callback)) &&
-               env->FindNamespace(PASTEBOARD_TAIHE_NAMESPACE, &nameSpace) == ANI_OK &&
-               env->Namespace_FindFunction(nameSpace, functionName, nullptr, &result.function) == ANI_OK;
+        return env->FindNamespace(PASTEBOARD_TAIHE_NAMESPACE, &nameSpace) == ANI_OK &&
+               env->Namespace_FindFunction(nameSpace, functionName, nullptr, &function) == ANI_OK;
     }
 
     int32_t Invoke(const std::shared_ptr<Request> &request)
@@ -496,17 +518,12 @@ private:
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Get ANI environment for virtual file callback failed");
             return OHOS::ERR_INVALID_VALUE;
         }
-        ani_ref requestProviderRef = nullptr;
-        if (env->GlobalReference_Create(static_cast<ani_object>(providerRef_), &requestProviderRef) != ANI_OK) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create virtual file provider request reference failed");
-            return OHOS::ERR_INVALID_VALUE;
-        }
         request->vm = vm_;
-        request->providerRef = requestProviderRef;
+        request->onStatRef = onStatRef_;
+        request->onReadRef = onReadRef_;
+        request->onCancelRef = onCancelRef_;
         auto *holder = new (std::nothrow) RequestContext{ request };
         if (holder == nullptr) {
-            env->GlobalReference_Delete(requestProviderRef);
-            request->providerRef = nullptr;
             return OHOS::ERR_INVALID_VALUE;
         }
 
@@ -516,8 +533,6 @@ private:
         } else if (arkts::concurrency_helpers::SendEvent(env, workerId_, ExecuteCallback, holder) !=
                    arkts::concurrency_helpers::WorkStatus::OK) {
             delete holder;
-            env->GlobalReference_Delete(requestProviderRef);
-            request->providerRef = nullptr;
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Dispatch virtual file callback to ArkTS worker failed");
             return OHOS::ERR_INVALID_VALUE;
         }
@@ -544,13 +559,11 @@ private:
             expired = request->done;
         }
         if (expired) {
-            DeleteRequestReference(request);
             return;
         }
         ScopedAniEnv scopedEnv(request->vm);
         ani_env *env = scopedEnv.Get();
         int32_t status = env == nullptr ? OHOS::ERR_INVALID_VALUE : ExecuteRequest(env, request);
-        DeleteRequestReference(request);
         Complete(request, status);
     }
 
@@ -568,32 +581,23 @@ private:
         }
     }
 
-    static bool PrepareCallbackWithId(ani_env *env, const std::shared_ptr<Request> &request, const char *propName,
-        const char *helperName, const char *opName, CallbackFunction &callbackFunction, ani_string &aniId)
+    static bool CreateAniId(ani_env *env, const std::shared_ptr<Request> &request, ani_string &aniId)
     {
-        if (!FindCallbackFunction(env, request->providerRef, propName, helperName, callbackFunction)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Find virtual file %{public}s callback failed", opName);
-            return false;
-        }
-        ani_status status = env->String_NewUTF8(request->id.data(), request->id.size(), &aniId);
-        if (status != ANI_OK) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create virtual file %{public}s id failed, status=%{public}d",
-                opName, static_cast<int>(status));
-            return false;
-        }
-        return true;
+        return env->String_NewUTF8(request->id.data(), request->id.size(), &aniId) == ANI_OK;
     }
 
     static int32_t ExecuteStat(ani_env *env, const std::shared_ptr<Request> &request)
     {
-        CallbackFunction callbackFunction;
+        ani_function bridgeFunction = nullptr;
         ani_string aniId = nullptr;
         ani_ref result = nullptr;
-        if (!PrepareCallbackWithId(env, request, "onStat", "virtualFileOnStatFunc", "stat", callbackFunction, aniId)) {
+        if (request->onStatRef == nullptr ||
+            !FindBridgeFunction(env, "virtualFileOnStatFunc", bridgeFunction) ||
+            !CreateAniId(env, request, aniId)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Find virtual file stat callback failed");
             return OHOS::ERR_INVALID_VALUE;
         }
-        ani_status status = env->Function_Call_Ref(
-            callbackFunction.function, &result, callbackFunction.callback, aniId);
+        ani_status status = env->Function_Call_Ref(bridgeFunction, &result, request->onStatRef, aniId);
         if (status != ANI_OK) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Invoke virtual file stat callback failed, status=%{public}d",
                 static_cast<int>(status));
@@ -611,14 +615,17 @@ private:
 
     static int32_t ExecuteRead(ani_env *env, const std::shared_ptr<Request> &request)
     {
-        CallbackFunction callbackFunction;
+        ani_function bridgeFunction = nullptr;
         ani_string aniId = nullptr;
         ani_ref result = nullptr;
-        if (!PrepareCallbackWithId(env, request, "onRead", "virtualFileOnReadFunc", "read", callbackFunction, aniId)) {
+        if (request->onReadRef == nullptr ||
+            !FindBridgeFunction(env, "virtualFileOnReadFunc", bridgeFunction) ||
+            !CreateAniId(env, request, aniId)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Find virtual file read callback failed");
             return OHOS::ERR_INVALID_VALUE;
         }
         ani_status status = env->Function_Call_Ref(
-            callbackFunction.function, &result, callbackFunction.callback, aniId, request->offset, request->length);
+            bridgeFunction, &result, request->onReadRef, aniId, request->offset, request->length);
         if (status != ANI_OK) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Invoke virtual file read callback failed, status=%{public}d",
                 static_cast<int>(status));
@@ -638,26 +645,17 @@ private:
 
     static int32_t ExecuteCancel(ani_env *env, const std::shared_ptr<Request> &request)
     {
-        ani_ref cancelCallback = nullptr;
-        if (!GetAniProperty(env, static_cast<ani_object>(request->providerRef), "onCancel", cancelCallback)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Get virtual file cancel callback failed");
-            return OHOS::ERR_INVALID_VALUE;
-        }
-        if (IsAniNullOrUndefined(env, static_cast<ani_object>(cancelCallback))) {
+        if (request->onCancelRef == nullptr) {
             return OHOS::ERR_OK;
         }
-        CallbackFunction callbackFunction;
+        ani_function bridgeFunction = nullptr;
         ani_array aniIds = nullptr;
-        if (!FindCallbackFunction(env, request->providerRef, "onCancel", "virtualFileOnCancelFunc",
-            callbackFunction)) {
+        if (!FindBridgeFunction(env, "virtualFileOnCancelFunc", bridgeFunction) ||
+            !CreateStringArray(env, request->ids, aniIds)) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Find virtual file cancel callback failed");
             return OHOS::ERR_INVALID_VALUE;
         }
-        if (!CreateStringArray(env, request->ids, aniIds)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create virtual file cancel id array failed");
-            return OHOS::ERR_INVALID_VALUE;
-        }
-        ani_status status = env->Function_Call_Void(callbackFunction.function, callbackFunction.callback, aniIds);
+        ani_status status = env->Function_Call_Void(bridgeFunction, request->onCancelRef, aniIds);
         if (status != ANI_OK) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Invoke virtual file cancel callback failed, status=%{public}d",
                 static_cast<int>(status));
@@ -665,19 +663,6 @@ private:
             return OHOS::ERR_INVALID_VALUE;
         }
         return OHOS::ERR_OK;
-    }
-
-    static void DeleteRequestReference(const std::shared_ptr<Request> &request)
-    {
-        if (request->providerRef == nullptr) {
-            return;
-        }
-        ScopedAniEnv scopedEnv(request->vm);
-        ani_env *env = scopedEnv.Get();
-        if (env != nullptr) {
-            env->GlobalReference_Delete(request->providerRef);
-        }
-        request->providerRef = nullptr;
     }
 
     static void Complete(const std::shared_ptr<Request> &request, int32_t status)
@@ -723,56 +708,47 @@ private:
     }
 
     ani_vm *vm_ = nullptr;
-    ani_ref providerRef_ = nullptr;
+    ani_ref onStatRef_ = nullptr;
+    ani_ref onReadRef_ = nullptr;
+    ani_ref onCancelRef_ = nullptr;
     arkts::concurrency_helpers::AniWorkerId workerId_{ -1 };
     FuseNode rootEntry_;
 };
 
-static bool GetProviderProperties(ani_env *env, ani_object provider, ani_ref &itemInfoRef)
+} // namespace
+bool BuildVirtualFileEntry(const std::string &mimeType,
+    const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
+    std::shared_ptr<PasteDataEntry> &entry, OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
 {
-    if (!GetAniProperty(env, provider, "itemInfo", itemInfoRef) ||
-        IsAniNullOrUndefined(env, static_cast<ani_object>(itemInfoRef))) {
+    ani_env *env = taihe::get_env();
+    auto itemInfo = reinterpret_cast<ani_object>(vfi.itemInfo);
+    auto onRead = reinterpret_cast<ani_object>(vfi.onRead);
+    auto onCancel = reinterpret_cast<ani_object>(vfi.onCancel);
+    auto onStat = vfi.onStat.has_value() ? reinterpret_cast<ani_object>(vfi.onStat.value()) : nullptr;
+    if (itemInfo == nullptr) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: itemInfo is required");
         return false;
     }
-    ani_ref onReadRef = nullptr;
-    if (!GetAniProperty(env, provider, "onRead", onReadRef) ||
-        IsAniNullOrUndefined(env, static_cast<ani_object>(onReadRef))) {
+    if (onRead == nullptr) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: onRead is required");
         return false;
     }
-    return true;
-}
-
-} // namespace
-bool BuildVirtualFileEntry(const std::string &mimeType, uintptr_t vfiHandle,
-    std::shared_ptr<PasteDataEntry> &entry, OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
-{
-    ani_env *env = taihe::get_env();
-    auto provider = reinterpret_cast<ani_object>(vfiHandle);
-    ani_ref itemInfoRef = nullptr;
-    if (!GetProviderProperties(env, provider, itemInfoRef)) {
-        return false;
-    }
     FuseNode rootEntry;
     uint32_t itemCount = 0;
-    if (!ParseVirtualItem(env, static_cast<ani_object>(itemInfoRef), rootEntry, 0, itemCount)) {
+    if (!ParseVirtualItem(env, itemInfo, rootEntry, 0, itemCount)) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: itemInfo is invalid");
         return false;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).
-    ani_ref onStatRef = nullptr;
-    bool hasOnStat = GetAniProperty(env, provider, "onStat", onStatRef) &&
-        !IsAniNullOrUndefined(env, static_cast<ani_object>(onStatRef));
-    if (!hasOnStat && !rootEntry.HasValidFileSizes()) {
+    if (onStat == nullptr && !rootEntry.HasValidFileSizes()) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: fileSize is invalid");
         return false;
     }
-    auto fuseGetterPtr = PasteboardFuseGetterTaihe::Create(env, provider, rootEntry);
+    auto fuseGetterPtr = PasteboardFuseGetterTaihe::Create(env, onStat, onRead, onCancel, rootEntry);
     if (fuseGetterPtr == nullptr) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: failed to create fuse getter");

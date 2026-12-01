@@ -23,12 +23,17 @@
 #include "ipasteboard_fuse_getter.h"
 #include "paste_data_entry.h"
 
+namespace ohos::pasteboard::pasteboard {
+struct VirtualFileInfo;
+}
+
 namespace OHOS {
 namespace MiscServices {
 inline constexpr const char *VIRTUAL_FILE_UTD = "general.virtual-file";
 inline constexpr const char *VIRTUAL_FILE_MIMETYPE = "text/uri";
 
-bool BuildVirtualFileEntry(const std::string &mimeType, uintptr_t vfiHandle,
+bool BuildVirtualFileEntry(const std::string &mimeType,
+    const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
     std::shared_ptr<PasteDataEntry> &entry, OHOS::sptr<IPasteboardFuseGetter> &fuseGetter);
 } // namespace MiscServices
 } // namespace OHOS

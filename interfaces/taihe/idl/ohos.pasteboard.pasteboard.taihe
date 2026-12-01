@@ -57,7 +57,14 @@ union ValueType {
     string: String;
     arrayBuffer: @arraybuffer Array<u8>;
     pixelMapOrWant: @sts_type("(image.PixelMap | Want)") Opaque;
-    virtualFile: @sts_type("VirtualFileInfo") Opaque;
+    virtualFile: VirtualFileInfo;
+}
+
+struct VirtualFileInfo {
+    itemInfo: @sts_type("VirtualItemType") Opaque;
+    @optional onStat: Optional<@sts_type("VirtualFileOnStat") Opaque>;
+    onRead: @sts_type("VirtualFileOnRead") Opaque;
+    onCancel: @sts_type("VirtualFileOnCancel") Opaque;
 }
 
 struct PasteDataProperty {
@@ -171,12 +178,6 @@ export type VirtualItemType = VirtualFileItem | VirtualDirItem;
 export type VirtualFileOnStat = (id: string) => Promise<VirtualFileItem>;
 export type VirtualFileOnRead = (id: string, offset: long, length: int) => Promise<Uint8Array>;
 export type VirtualFileOnCancel = (idList: Array<string>) => Promise<void>;
-export interface VirtualFileInfo {
-    itemInfo: VirtualItemType;
-    onStat?: VirtualFileOnStat;
-    onRead: VirtualFileOnRead;
-    onCancel: VirtualFileOnCancel;
-}
 async function virtualFileOnStatAsync(handler: VirtualFileOnStat, id: string): Promise<VirtualFileItem> {
     return handler(id);
 }

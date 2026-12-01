@@ -667,7 +667,8 @@ static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecord(const std::string 
     return record;
 }
 
-static PasteboardTaihe::PasteData CreateVirtualFileData(const std::string &mimeType, uintptr_t vfiHandle)
+static PasteboardTaihe::PasteData CreateVirtualFileData(const std::string &mimeType,
+    const PasteboardTaihe::VirtualFileInfo &vfi)
 {
     PasteboardTaihe::PasteData data = taihe::make_holder<PasteDataImpl, PasteboardTaihe::PasteData>();
     PasteDataImpl *dataImpl = reinterpret_cast<PasteDataImpl *>(data->GetPasteDataImpl());
@@ -676,7 +677,7 @@ static PasteboardTaihe::PasteData CreateVirtualFileData(const std::string &mimeT
     }
     std::shared_ptr<PasteDataEntry> entry;
     OHOS::sptr<IPasteboardFuseGetter> fuseGetterPtr;
-    if (!BuildVirtualFileEntry(mimeType, vfiHandle, entry, fuseGetterPtr)) {
+    if (!BuildVirtualFileEntry(mimeType, vfi, entry, fuseGetterPtr)) {
         return data;
     }
     auto record = MakeVirtualFileRecord(mimeType, entry, fuseGetterPtr);
@@ -689,11 +690,12 @@ static PasteboardTaihe::PasteData CreateVirtualFileData(const std::string &mimeT
     return data;
 }
 
-static PasteboardTaihe::PasteDataRecord CreateVirtualFileRecord(const std::string &mimeType, uintptr_t vfiHandle)
+static PasteboardTaihe::PasteDataRecord CreateVirtualFileRecord(const std::string &mimeType,
+    const PasteboardTaihe::VirtualFileInfo &vfi)
 {
     std::shared_ptr<PasteDataEntry> entry;
     OHOS::sptr<IPasteboardFuseGetter> fuseGetterPtr;
-    if (!BuildVirtualFileEntry(mimeType, vfiHandle, entry, fuseGetterPtr)) {
+    if (!BuildVirtualFileEntry(mimeType, vfi, entry, fuseGetterPtr)) {
         return taihe::make_holder<PasteDataRecordImpl, PasteboardTaihe::PasteDataRecord>();
     }
     auto record = MakeVirtualFileRecord(mimeType, entry, fuseGetterPtr);
