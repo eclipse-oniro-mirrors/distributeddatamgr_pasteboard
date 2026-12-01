@@ -17,21 +17,22 @@
 #define PASTEBOARD_TAIHE_VIRTUAL_FILE_H
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 
 #include "ipasteboard_fuse_getter.h"
+#include "ohos.pasteboard.pasteboard.VirtualFileInfo.proj.1.hpp"
 #include "paste_data_entry.h"
-
-namespace ohos::pasteboard::pasteboard {
-struct VirtualFileInfo;
-}
 
 namespace OHOS {
 namespace MiscServices {
+class PasteData;
+
 inline constexpr const char *VIRTUAL_FILE_UTD = "general.virtual-file";
 inline constexpr const char *VIRTUAL_FILE_MIMETYPE = "text/uri";
 
+std::map<uint32_t, OHOS::sptr<IPasteboardFuseGetter>> CollectFuseGetters(const PasteData &pasteData);
 bool BuildVirtualFileEntry(const std::string &mimeType,
     const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
     std::shared_ptr<PasteDataEntry> &entry, OHOS::sptr<IPasteboardFuseGetter> &fuseGetter);

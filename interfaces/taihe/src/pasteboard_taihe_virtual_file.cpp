@@ -29,6 +29,7 @@
 #include "pasteboard_hilog.h"
 #include "pasteboard_js_err.h"
 #include "pasteboard_virtual_entry.h"
+#include "paste_data.h"
 #include "taihe/runtime.hpp"
 
 namespace OHOS {
@@ -779,6 +780,17 @@ bool BuildVirtualFileEntry(const std::string &mimeType,
     MakeVirtualFileEntry(mimeType, rootEntry, entry);
     fuseGetter = fuseGetterPtr;
     return true;
+}
+
+std::map<uint32_t, OHOS::sptr<IPasteboardFuseGetter>> CollectFuseGetters(const PasteData &pasteData)
+{
+    std::map<uint32_t, OHOS::sptr<IPasteboardFuseGetter>> fuseGetters;
+    for (auto record : pasteData.AllRecords()) {
+        if (record != nullptr && record->GetFuseGetter() != nullptr) {
+            fuseGetters.emplace(record->GetRecordId(), record->GetFuseGetter());
+        }
+    }
+    return fuseGetters;
 }
 
 } // namespace MiscServices

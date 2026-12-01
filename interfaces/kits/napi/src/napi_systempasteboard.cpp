@@ -1128,7 +1128,9 @@ napi_value SystemPasteboardNapi::SetDataSync(napi_env env, napi_callback_info in
     auto block = std::make_shared<BlockObject<std::shared_ptr<int32_t>>>(SYNC_TIMEOUT);
     std::shared_ptr<PasteData> data = pasteData->value_;
     std::thread thread([block, data]() {
-        auto ret = PasteboardClient::GetInstance()->SetPasteData(*data);
+        auto entryGetters = CollectEntryGetters(*data);
+        auto fuseGetters = CollectFuseGetters(*data);
+        auto ret = PasteboardClient::GetInstance()->SetPasteData(*data, nullptr, entryGetters, fuseGetters);
         std::shared_ptr<int32_t> value = std::make_shared<int32_t>(ret);
         block->SetValue(value);
     });

@@ -654,6 +654,18 @@ private:
     std::shared_ptr<PasteData> pasteData_;
 };
 
+static std::map<uint32_t, std::shared_ptr<OHOS::UDMF::EntryGetter>> CollectEntryGetters(
+    const PasteData &pasteData)
+{
+    std::map<uint32_t, std::shared_ptr<OHOS::UDMF::EntryGetter>> entryGetters;
+    for (auto record : pasteData.AllRecords()) {
+        if (record != nullptr && record->GetEntryGetter() != nullptr) {
+            entryGetters.emplace(record->GetRecordId(), record->GetEntryGetter());
+        }
+    }
+    return entryGetters;
+}
+
 static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecord(const std::string &mimeType,
     const std::shared_ptr<PasteDataEntry> &entry, const OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
 {
@@ -979,7 +991,10 @@ public:
         }
         auto block = std::make_shared<OHOS::BlockObject<std::shared_ptr<int32_t>>>(SYNC_TIMEOUT);
         std::thread thread([block, pasteData]() {
-            int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*pasteData);
+            auto entryGetters = CollectEntryGetters(*pasteData);
+            auto fuseGetters = CollectFuseGetters(*pasteData);
+            int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*pasteData, nullptr, entryGetters,
+                fuseGetters);
             auto ptr = std::make_shared<int32_t>(ret);
             block->SetValue(ptr);
         });
@@ -1003,13 +1018,9 @@ public:
         if (pasteData == nullptr) {
             return;
         }
-        std::map<uint32_t, std::shared_ptr<OHOS::UDMF::EntryGetter>> entryGetters;
-        for (auto record : pasteData->AllRecords()) {
-            if (record != nullptr && record->GetEntryGetter() != nullptr) {
-                entryGetters.emplace(record->GetRecordId(), record->GetEntryGetter());
-            }
-        }
-        int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*pasteData, nullptr, entryGetters);
+        std::map<uint32_t, std::shared_ptr<OHOS::UDMF::EntryGetter>> entryGetters = CollectEntryGetters(*pasteData);
+        auto fuseGetters = CollectFuseGetters(*pasteData);
+        int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*pasteData, nullptr, entryGetters, fuseGetters);
         if (ret == static_cast<int>(PasteboardError::TASK_PROCESSING)) {
             taihe::set_business_error(ret, "Another copy or paste operation is in progress.");
         } else if (ret == static_cast<int>(PasteboardError::PROHIBIT_COPY)) {
