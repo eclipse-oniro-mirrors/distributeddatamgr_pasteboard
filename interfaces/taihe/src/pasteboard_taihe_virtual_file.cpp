@@ -733,33 +733,42 @@ static void MakeVirtualFileEntry(const std::string &mimeType, const FuseNode &ro
     entry = newEntry;
 }
 
+static bool ConvertFileNode(const ::ohos::pasteboard::pasteboard::VirtualFileItem &file, FuseNode &node)
+{
+    node.id = file.id;
+    node.name = file.base.name;
+    node.type = static_cast<int32_t>(file.base.type.get_key());
+    node.size = file.size.value_or(-1);
+    node.modifyTime = static_cast<int64_t>(file.base.modifyTime);
+    return true;
+}
+
+static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node)
+{
+    node.name = dir.base.name;
+    node.type = 1;
+    node.size = -1;
+    node.modifyTime = static_cast<int64_t>(dir.base.modifyTime);
+    if (!dir.subItems.has_value()) {
+        return true;
+    }
+    for (const auto &child : dir.subItems.value()) {
+        FuseNode childNode;
+        if (!ConvertVirtualItem(child, childNode)) {
+            return false;
+        }
+        node.children.emplace_back(std::move(childNode));
+    }
+    return true;
+}
+
 static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node)
 {
     if (item.holds_file()) {
-        const auto &file = item.get_file_ref();
-        node.id = file.id;
-        node.name = file.base.name;
-        node.type = static_cast<int32_t>(file.base.type.get_key());
-        node.size = file.size.value_or(-1);
-        node.modifyTime = static_cast<int64_t>(file.base.modifyTime);
-        return true;
+        return ConvertFileNode(item.get_file_ref(), node);
     }
     if (item.holds_dir()) {
-        const auto &dir = item.get_dir_ref();
-        node.name = dir.base.name;
-        node.type = 1;
-        node.size = -1;
-        node.modifyTime = static_cast<int64_t>(dir.base.modifyTime);
-        if (dir.subItems.has_value()) {
-            for (const auto &child : dir.subItems.value()) {
-                FuseNode childNode;
-                if (!ConvertVirtualItem(child, childNode)) {
-                    return false;
-                }
-                node.children.emplace_back(std::move(childNode));
-            }
-        }
-        return true;
+        return ConvertDirChildren(item.get_dir_ref(), node);
     }
     return false;
 }
