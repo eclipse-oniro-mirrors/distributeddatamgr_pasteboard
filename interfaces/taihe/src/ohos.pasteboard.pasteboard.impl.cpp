@@ -1217,6 +1217,41 @@ public:
         return static_cast<int64_t>(*value);
     }
 
+    static void SetDataWithProgressBusinessError(int32_t ret)
+    {
+        switch (static_cast<PasteboardError>(ret)) {
+            case PasteboardError::TASK_PROCESSING:
+                taihe::set_business_error(
+                    static_cast<int>(JSErrorCode::OTHER_COPY_OR_PASTE_IN_PROCESSING),
+                    "Another copy or paste operation is in progress.");
+                return;
+            case PasteboardError::COPY_FILE_ERROR:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::ERR_COPY_FILE_ERROR),
+                    "Invalid destUri or file system error.");
+                return;
+            case PasteboardError::PROGRESS_START_ERROR:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::ERR_PROGRESS_START_ERROR),
+                    "Failed to start progress.");
+                return;
+            case PasteboardError::PROGRESS_ABNORMAL:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::ERR_PROGRESS_ABNORMAL),
+                    "Progress exits abnormally.");
+                return;
+            case PasteboardError::PERMISSION_VERIFICATION_ERROR:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::NO_PERMISSION),
+                    "Permission verification failed. A non-permission application calls a API.");
+                return;
+            case PasteboardError::INVALID_PARAM_ERROR:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                    "Parameter error. Parameter verification failed.");
+                return;
+            default:
+                taihe::set_business_error(static_cast<int>(JSErrorCode::ERR_GET_DATA_FAILED),
+                    "System error occurred during paste execution.");
+                return;
+        }
+    }
+
     ohos::pasteboard::pasteboard::PasteData GetDataWithProgressImpl(
         ohos::pasteboard::pasteboard::GetDataParams const& params)
     {
@@ -1246,8 +1281,7 @@ public:
         }
         auto ret = PasteboardClient::GetInstance()->GetDataWithProgress(*pasteData, getDataParams);
         if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
-            taihe::set_business_error(static_cast<int>(JSErrorCode::ERR_GET_DATA_FAILED),
-                "System error occurred during paste execution.");
+            SetDataWithProgressBusinessError(ret);
         }
         {
             std::lock_guard<std::mutex> locker(getDataParamsMtx_);
