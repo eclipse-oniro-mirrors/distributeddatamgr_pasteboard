@@ -99,7 +99,18 @@ typedef struct {
     int64_t size;
 } CArrPasteDataEntry;
 
+typedef struct {
+    int8_t valueType;
+    void *value;
+    int64_t size;
+    int64_t pixelMap;
+} CPasteDataValue;
+
 FFI_EXPORT RetDataI64 FfiOHOSCreateMultiTypePasteData(const CArrPasteDataEntry *entries);
+FFI_EXPORT int32_t FfiOHOSPasteDataRecordAddEntry(int64_t id, const CPasteDataEntry *entry);
+FFI_EXPORT RetDataCArrString FfiOHOSPasteDataRecordGetTypes(int64_t id);
+FFI_EXPORT int32_t FfiOHOSPasteDataRecordGetData(int64_t id, const char *mimeType, CPasteDataValue *retPtr);
+FFI_EXPORT void FfiOHOSFreePasteDataValue(CPasteDataValue *value);
 FFI_EXPORT void FfiOHOSFreeCString(char *value);
 FFI_EXPORT void FfiOHOSFreeCArrString(CArrString *value);
 FFI_EXPORT void FfiOHOSFreePasteDataProperty(CPasteDataProperty *property);
