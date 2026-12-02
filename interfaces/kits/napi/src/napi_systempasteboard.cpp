@@ -1098,6 +1098,15 @@ napi_value SystemPasteboardNapi::GetDataSync(napi_env env, napi_callback_info in
     return instance;
 }
 
+static void SetDataSyncWorker(std::shared_ptr<PasteData> data,
+    std::shared_ptr<BlockObject<std::shared_ptr<int32_t>>> block)
+{
+    auto entryGetters = CollectEntryGetters(*data);
+    auto fuseGetters = CollectFuseGetters(*data);
+    auto ret = PasteboardClient::GetInstance()->SetPasteData(*data, nullptr, entryGetters, fuseGetters);
+    block->SetValue(std::make_shared<int32_t>(ret));
+}
+
 napi_value SystemPasteboardNapi::SetDataSync(napi_env env, napi_callback_info info)
 {
     HISTOGRAM_BOOLEAN_SAMPLED("Pasteboard.APICall.setDataSync", true);
@@ -1127,11 +1136,7 @@ napi_value SystemPasteboardNapi::SetDataSync(napi_env env, napi_callback_info in
     }
     auto block = std::make_shared<BlockObject<std::shared_ptr<int32_t>>>(SYNC_TIMEOUT);
     std::shared_ptr<PasteData> data = pasteData->value_;
-    std::thread thread([block, data]() {
-        auto ret = PasteboardClient::GetInstance()->SetPasteData(*data);
-        std::shared_ptr<int32_t> value = std::make_shared<int32_t>(ret);
-        block->SetValue(value);
-    });
+    std::thread thread(SetDataSyncWorker, data, block);
     PasteBoardCommonUtils::SetThreadTaskName(thread, "NSetDataSync");
     thread.detach();
     auto value = block->GetValue();

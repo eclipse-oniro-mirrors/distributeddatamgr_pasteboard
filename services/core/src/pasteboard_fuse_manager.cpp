@@ -34,6 +34,7 @@
 #include "fuse_mount.h"
 #include "ipc_skeleton.h"
 #include "paste_data_record.h"
+#include "pasteboard_error.h"
 namespace OHOS {
 namespace MiscServices {
 
@@ -133,7 +134,7 @@ int32_t PasteboardFuseManager::CreateFuseSessionLocked(int32_t userId, const std
 
 int32_t PasteboardFuseManager::RegisterPasteCallerLocked(int32_t userId, pid_t pid, uid_t callingUid)
 {
-    authorizedPastePids_[userId].insert(pid);
+    authorizedPastePids_[userId][pid] = callingUid;
     authorizedPasteUids_[userId].insert(callingUid);
     auto it = fuseSessions_.find(userId);
     if (it == fuseSessions_.end()) {
@@ -341,6 +342,7 @@ ssize_t PasteboardFuseManager::WriteFuseFd(int fd, struct iovec *iov, int count,
 void PasteboardFuseManager::CleanupLocked(int32_t userId)
 {
     providers_.erase(userId);
+    providerPids_.erase(userId);
     dataIds_.erase(userId);
     rootNodes_.erase(userId);
     for (auto it = fdMap_.begin(); it != fdMap_.end();) {
@@ -378,7 +380,9 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto providerIt = providers_.find(userId);
-        bool isCopyApp = providerIt != providers_.end() && providerIt->second != nullptr;
+        auto providerPidIt = providerPids_.find(userId);
+        bool isCopyApp = providerIt != providers_.end() && providerIt->second != nullptr &&
+            providerPidIt != providerPids_.end() && providerPidIt->second == pid;
         if (isCopyApp) {
             CleanupCopyAppLocked(userId);
             needStop = true;
@@ -400,12 +404,43 @@ void PasteboardFuseManager::CleanupCopyAppLocked(int32_t userId)
     CleanupLocked(userId);
 }
 
+void PasteboardFuseManager::RemoveCallerAuthorizationLocked(int32_t userId,
+    std::map<pid_t, uid_t> &pidMap, pid_t pid)
+{
+    auto pidIt = pidMap.find(pid);
+    if (pidIt == pidMap.end()) {
+        return;
+    }
+    uid_t uid = pidIt->second;
+    pidMap.erase(pidIt);
+    bool uidStillUsed = false;
+    for (const auto &caller : pidMap) {
+        if (caller.second == uid) {
+            uidStillUsed = true;
+            break;
+        }
+    }
+    if (!uidStillUsed) {
+        authorizedPasteUids_[userId].erase(uid);
+    }
+}
+
 bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CleanupPasteAppLocked pid:%{public}d, userId:%{public}d",
         pid, userId);
-    auto &pidSet = authorizedPastePids_[userId];
-    pidSet.erase(pid);
+    bool noCallerLeft = false;
+    auto userIt = authorizedPastePids_.find(userId);
+    if (userIt != authorizedPastePids_.end()) {
+        auto &pidMap = userIt->second;
+        RemoveCallerAuthorizationLocked(userId, pidMap, pid);
+        if (pidMap.empty()) {
+            authorizedPastePids_.erase(userId);
+            authorizedPasteUids_.erase(userId);
+            noCallerLeft = true;
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "No more authorized paste apps, unmounting FUSE");
+        }
+    }
     for (auto it = fdMap_.begin(); it != fdMap_.end();) {
         if (it->second.openerPid == pid) {
             it = fdMap_.erase(it);
@@ -413,11 +448,7 @@ bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
             ++it;
         }
     }
-    if (pidSet.empty()) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "No more authorized paste apps, unmounting FUSE");
-        return true;
-    }
-    return false;
+    return noCallerLeft;
 }
 
 void PasteboardFuseManager::OnAged(int32_t userId)
@@ -441,11 +472,13 @@ void PasteboardFuseManager::OnRemoveData(int32_t userId)
 }
 
 void PasteboardFuseManager::SetProvider(int32_t userId, const sptr<IPasteboardFuseGetter> &provider,
-    uint32_t dataId, const std::vector<FuseNode> &rootNodes)
+    uint32_t dataId, const std::vector<FuseNode> &rootNodes, pid_t copierPid)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetProvider userId:%{public}d, dataId:%{public}u", userId, dataId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetProvider userId:%{public}d, dataId:%{public}u",
+        userId, dataId);
     std::lock_guard<std::mutex> lock(mutex_);
     providers_[userId] = provider;
+    providerPids_[userId] = copierPid;
     dataIds_[userId] = dataId;
     rootNodes_[userId] = rootNodes;
 }
@@ -692,7 +725,7 @@ int PasteboardFuseManager::StatByPath(const HandlerContext &ctx, const std::stri
     // Dynamic stat: call provider->OnStat outside the lock (IPC may block).
     // Pattern aligned with ReadByPath: semaphore + retry.
     if (fileInfo != nullptr && fileInfo->provider != nullptr) {
-        self->readSemaphore_.acquire();
+        self->statSemaphore_.acquire();
         FuseFileStat fuseStat{};
         int32_t ret = -1;
         for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
@@ -700,13 +733,13 @@ int PasteboardFuseManager::StatByPath(const HandlerContext &ctx, const std::stri
                 std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
             }
             ret = fileInfo->provider->OnStat(fileInfo->recordId, fileInfo->fileId, fuseStat);
-            if (ret == 0) {
+            if (ret == 0 || ret == FUSE_STAT_NO_CALLBACK) {
                 break;
             }
             PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
                 "OnStat attempt %{public}d failed, ret:%{public}d", attempt + 1, ret);
         }
-        self->readSemaphore_.release();
+        self->statSemaphore_.release();
         if (ret == 0) {
             stbuf->st_size = fuseStat.size;
             stbuf->st_mtime = static_cast<time_t>(fuseStat.modifyTime / MILLISEC_PER_SEC);
@@ -1015,7 +1048,7 @@ void PasteboardFuseManager::RefreshEntryStat(const std::shared_ptr<FileInfo> &fi
         return;
     }
     // Dynamic stat for files: call OnStat outside the lock (IPC + semaphore + retry).
-    readSemaphore_.acquire();
+    statSemaphore_.acquire();
     FuseFileStat fuseStat{};
     int32_t ret = -1;
     for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
@@ -1023,11 +1056,11 @@ void PasteboardFuseManager::RefreshEntryStat(const std::shared_ptr<FileInfo> &fi
             std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
         }
         ret = fileInfo->provider->OnStat(fileInfo->recordId, fileInfo->fileId, fuseStat);
-        if (ret == 0) {
+        if (ret == 0 || ret == FUSE_STAT_NO_CALLBACK) {
             break;
         }
     }
-    readSemaphore_.release();
+    statSemaphore_.release();
     if (ret == 0) {
         entry.attr.st_size = fuseStat.size;
         entry.attr.st_mtime = static_cast<time_t>(fuseStat.modifyTime / MILLISEC_PER_SEC);

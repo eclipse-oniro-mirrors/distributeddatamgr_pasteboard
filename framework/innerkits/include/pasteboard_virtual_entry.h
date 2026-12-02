@@ -48,6 +48,8 @@ struct FuseNode {
     int32_t type = 0;        // 0=file, 1=dir
     int64_t size = -1;       // -1 for directories
     int64_t modifyTime = 0;
+    // Not serialized: the service fills it from the owning record's context after
+    // DeserializeTree (see PasteboardService::BuildFuseNodeTree).
     uint32_t recordId = 0;
     std::vector<FuseNode> children;
 
@@ -87,6 +89,8 @@ struct FuseNode {
         return current;
     }
 
+    // Matches file nodes only by design: read/stat by id applies to files; directory
+    // metadata is resolved through FindByPath traversal.
     const FuseNode *FindById(const std::string &targetId) const
     {
         if (IsFile() && id == targetId) {

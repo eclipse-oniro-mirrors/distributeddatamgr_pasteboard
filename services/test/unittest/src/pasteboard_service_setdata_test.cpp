@@ -28,6 +28,8 @@
 #include "pasteboard_hilog.h"
 #include "pasteboard_observer_stub.h"
 #include "pasteboard_service.h"
+#include "pasteboard_fuse_manager.h"
+#include "pasteboard_virtual_entry.h"
 #include "pasteboard_time.h"
 #include "unified_meta.h"
 
@@ -324,7 +326,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest001, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest001 end");
 }
@@ -344,7 +346,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest002, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest002 end");
 }
@@ -364,7 +366,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest003, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest003 end");
 }
@@ -384,7 +386,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest004, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest004 end");
 }
@@ -404,7 +406,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest005, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest005 end");
 }
@@ -424,7 +426,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataDelayDataTest006, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataDelayData(dup(fd), rawDataSize, buffer, delayGetter);
+    int32_t result = tempPasteboard->SetPasteDataDelayData(ERROR_USERID, dup(fd), rawDataSize, buffer, delayGetter);
     EXPECT_NE(result, ERR_OK);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataDelayDataTest006 end");
 }
@@ -444,7 +446,7 @@ HWTEST_F(PasteboardServiceSetDataTest, SetPasteDataEntryDataTest001, TestSize.Le
     auto tempPasteboard = std::make_shared<PasteboardService>();
     EXPECT_NE(tempPasteboard, nullptr);
 
-    int32_t result = tempPasteboard->SetPasteDataEntryData(dup(fd), rawDataSize, buffer, entryGetter);
+    int32_t result = tempPasteboard->SetPasteDataEntryData(ERROR_USERID, dup(fd), rawDataSize, buffer, entryGetter);
     EXPECT_NE(result, ERR_OK);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataEntryDataTest001 end");
 }
@@ -927,7 +929,9 @@ HWTEST_F(PasteboardServiceSetDataTest, SaveData001, TestSize.Level1)
     EXPECT_NE(entryGetter, nullptr);
 
     int64_t dataSize = 0;
-    tempPasteboard->SaveData(100, pasteData, dataSize, delayGetter, entryGetter);
+    AppInfo appInfo;
+    appInfo.userId = 100;
+    tempPasteboard->SaveData(appInfo, pasteData, dataSize, delayGetter, entryGetter);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SaveData001 end");
 }
 
@@ -945,7 +949,9 @@ HWTEST_F(PasteboardServiceSetDataTest, SaveData002, TestSize.Level1)
     sptr<PasteboardEntryGetterImpl> entryGetter = sptr<PasteboardEntryGetterImpl>::MakeSptr();
     ASSERT_NE(entryGetter, nullptr);
     int64_t dataSize = 0;
-    int32_t ret = tempPasteboard->SaveData(100, pasteData, dataSize, delayGetter, entryGetter);
+    AppInfo appInfo;
+    appInfo.userId = 100;
+    int32_t ret = tempPasteboard->SaveData(appInfo, pasteData, dataSize, delayGetter, entryGetter);
     EXPECT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
 }
 
@@ -963,7 +969,9 @@ HWTEST_F(PasteboardServiceSetDataTest, SaveData003, TestSize.Level1)
     ASSERT_NE(delayGetter, nullptr);
     sptr<PasteboardEntryGetterImpl> entryGetter = nullptr;
     int64_t dataSize = 0;
-    int32_t ret = tempPasteboard->SaveData(100, pasteData, dataSize, delayGetter, entryGetter);
+    AppInfo appInfo;
+    appInfo.userId = 100;
+    int32_t ret = tempPasteboard->SaveData(appInfo, pasteData, dataSize, delayGetter, entryGetter);
     EXPECT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
 }
 
@@ -982,7 +990,9 @@ HWTEST_F(PasteboardServiceSetDataTest, SaveData004, TestSize.Level1)
     sptr<PasteboardEntryGetterImpl> entryGetter = sptr<PasteboardEntryGetterImpl>::MakeSptr();
     ASSERT_NE(entryGetter, nullptr);
     int64_t dataSize = INT64_MAX;
-    int32_t ret = tempPasteboard->SaveData(100, pasteData, dataSize, delayGetter, entryGetter);
+    AppInfo appInfo;
+    appInfo.userId = 100;
+    int32_t ret = tempPasteboard->SaveData(appInfo, pasteData, dataSize, delayGetter, entryGetter);
     EXPECT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
 }
 
@@ -1435,7 +1445,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_LongFileId_Skipped, Tes
     pasteData.AddRecord(BuildVirtualFileRecord("validId", "ok.txt", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 2u);
     EXPECT_EQ(records[0]->GetUri(), nullptr);
@@ -1462,7 +1472,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_LongFileName_Skipped, T
     pasteData.AddRecord(BuildVirtualFileRecord("id2", "ok.txt", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 2u);
     EXPECT_EQ(records[0]->GetUri(), nullptr);
@@ -1489,7 +1499,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_PathSeparator_Rejected,
     pasteData.AddRecord(BuildVirtualFileRecord("id3", "ok3.txt", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 3u);
     EXPECT_EQ(records[0]->GetUri(), nullptr);
@@ -1519,7 +1529,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_TooManyFiles_Capped, Te
     }
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), EXPECTED_PROCESSED + 1);
     size_t withUri = 0;
@@ -1554,7 +1564,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_UriFormat_001, TestSize
     pasteData.AddRecord(BuildVirtualFileRecord("fileIdB", "beta.txt", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 2u);
     ASSERT_NE(records[0]->GetUri(), nullptr);
@@ -1816,7 +1826,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_EmptyPasteData_001, Tes
     PasteData pasteData;
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     EXPECT_FALSE(service->fuse_->HasProvider(appInfo.userId));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "HandleVirtualFile_EmptyPasteData_001 end");
 }
@@ -1835,7 +1845,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_NullFuseGetter_001, Tes
     pasteData.AddRecord(BuildVirtualFileRecord("fileIdX", "x.txt", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 1u);
     ASSERT_NE(records[0]->GetUri(), nullptr);
@@ -1858,7 +1868,7 @@ HWTEST_F(PasteboardServiceSetDataTest, HandleVirtualFile_OnlyIdEmpty_001, TestSi
     pasteData.AddRecord(BuildVirtualFileRecord("onlyId", "", 0));
     AppInfo appInfo;
     appInfo.userId = 100;
-    service->HandleVirtualFile(pasteData, nullptr, appInfo);
+    service->HandleVirtualFile(pasteData, nullptr, appInfo, 1000);
     auto records = pasteData.AllRecords();
     ASSERT_EQ(records.size(), 1u);
     ASSERT_NE(records[0]->GetUri(), nullptr);

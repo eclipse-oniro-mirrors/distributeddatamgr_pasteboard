@@ -56,9 +56,59 @@ enum Pattern: i32 {
 union ValueType {
     string: String;
     arrayBuffer: @arraybuffer Array<u8>;
+    virtualFile: VirtualFileInfo;
     pixelMapOrWant: @sts_type("(image.PixelMap | Want)") Opaque;
-    virtualFile: @sts_type("VirtualFileInfo") Opaque;
 }
+
+enum VirtualItemType: i32 {
+    FILE = 0,
+    DIR = 1
+}
+
+@class
+struct VirtualBaseItem {
+    name: String;
+    @readonly type: VirtualItemType;
+    modifyTime: @sts_type("Date") Opaque;
+}
+
+@rename @constructor("VirtualBaseItem")
+function createDefaultVirtualBaseItem(): VirtualBaseItem;
+
+@class
+struct VirtualFileItem {
+    @extends base: VirtualBaseItem;
+    id: String;
+    size: Optional<i64>;
+}
+
+@rename @constructor("VirtualFileItem")
+function createDefaultVirtualFileItem(): VirtualFileItem;
+
+union VirtualItem {
+    file: VirtualFileItem;
+    dir: VirtualDirItem;
+}
+
+@class
+struct VirtualDirItem {
+    @extends base: VirtualBaseItem;
+    subItems: Optional<Array<VirtualItem>>;
+}
+
+@rename @constructor("VirtualDirItem")
+function createDefaultVirtualDirItem(): VirtualDirItem;
+
+@class
+struct VirtualFileInfo {
+    itemInfo: VirtualItem;
+    @optional onStat: Optional<@sts_type("VirtualFileOnStat") Opaque>;
+    onRead: @sts_type("VirtualFileOnRead") Opaque;
+    onCancel: @sts_type("VirtualFileOnCancel") Opaque;
+}
+
+@rename @constructor("VirtualFileInfo")
+function createDefaultVirtualFileInfo(): VirtualFileInfo;
 
 struct PasteDataProperty {
     additions: @sts_type("Record<String, RecordData>") Opaque;
@@ -152,40 +202,7 @@ struct GetDataParams {
     progressSignal: Optional<ProgressSignal>;
 }
 
-enum VirtualItemType: i32 {
-    FILE = 0,
-    DIR = 1
-}
-
-struct VirtualBaseItem {
-    name: String;
-    @readonly type: VirtualItemType;
-    modifyTime: @sts_type("Date") Opaque;
-}
-
-struct VirtualFileItem {
-    @extends base: VirtualBaseItem;
-    id: String;
-    size: Optional<i64>;
-}
-
-union VirtualItem {
-    file: VirtualFileItem;
-    dir: VirtualDirItem;
-}
-
-struct VirtualDirItem {
-    @extends base: VirtualBaseItem;
-    subItems: Optional<Array<VirtualItem>>;
-}
-
 @!sts_inject("""
-export interface VirtualFileInfo {
-    itemInfo: VirtualFileItem | VirtualDirItem;
-    onStat?: VirtualFileOnStat;
-    onRead: VirtualFileOnRead;
-    onCancel: VirtualFileOnCancel;
-}
 export type VirtualFileOnStat = (id: string) => Promise<VirtualFileItem>;
 export type VirtualFileOnRead = (id: string, offset: long, length: int) => Promise<Uint8Array>;
 export type VirtualFileOnCancel = (idList: Array<string>) => Promise<void>;
