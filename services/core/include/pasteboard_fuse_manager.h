@@ -87,17 +87,9 @@ private:
     int32_t UMountFuse(int32_t userId, const std::string &path);
     int32_t StartSessionLoop(int32_t userId);
     void StopSessionLoop(int32_t userId);
-    // Requires mountMutex_ to be held by the caller: tears the session down (join the
-    // loop thread, destroy the session, unmount) without taking mountMutex_ again.
     void StopSessionLoopLocked(int32_t userId);
-    // Requires mountMutex_ to be held by the caller and the session map to have no
-    // entry for userId (every creator and stopper holds mountMutex_): mounts, creates
-    // the session and waits for the FUSE INIT handshake, tearing everything down
-    // again if the connection does not come up.
     int32_t StartFuseSessionLocked(int32_t userId);
-    // Marks the session dead (running = false) and wakes StartSessionLoop waiters.
     void MarkSessionDead(int32_t userId);
-    // Marks the session initialized (initDone = true) and wakes StartSessionLoop.
     void MarkInitDone(int32_t userId);
     void LoopMain(int32_t userId);
     int32_t RegisterPasteCallerLocked(int32_t userId, pid_t pid, uid_t callingUid);
@@ -195,9 +187,6 @@ private:
         struct fuse_session *session = nullptr;
         std::thread loopThread;
         std::atomic<bool> running{ false };
-        // Set once the kernel FUSE INIT handshake completed; a session is only
-        // committed while StartSessionLoop observed this flag (mirrors
-        // UdmfFuseController's LoopState::INITIALIZED).
         std::atomic<bool> initDone{ false };
         std::string mountPath;
         int32_t fuseFd = -1;
@@ -209,8 +198,6 @@ private:
     };
 
     static constexpr int32_t MAX_THREADS = 5;
-    // Upper bound for waiting on the kernel FUSE INIT handshake after starting the
-    // session loop, matching UdmfFuseController::FUSE_INIT_TIMEOUT.
     static constexpr int32_t FUSE_INIT_TIMEOUT_SECONDS = 3;
     static constexpr uint32_t FUSE_POLL_FD_COUNT = 2;
     static constexpr uint64_t DECIMAL_BASE = 10;
@@ -236,16 +223,7 @@ private:
     static constexpr int32_t PATH_FILE = 3;
 
     std::mutex mutex_;
-    // Serializes the mount lifecycle (mount IPC, session create/start, stop, umount)
-    // so concurrent OnGetData callers never issue a second MountUdmfClipFuse while a
-    // session is live: the storage manager replaces the mount at the shared per-user
-    // path on every mount, which would kill the live session, and the duplicate-mount
-    // cleanup used to umount the only live mount (apps then saw ENOENT on open).
-    // Lock order: mountMutex_ -> mutex_. FUSE request handlers only take mutex_, so
-    // holding mountMutex_ across the storage manager IPC never blocks file reads.
     std::mutex mountMutex_;
-    // Signalled when a session settles (initDone set or the loop died) so
-    // StartSessionLoop can wait for the FUSE INIT handshake result.
     std::condition_variable initCondition_;
     std::map<int32_t, FuseSession> fuseSessions_;
     // pid -> uid of each registered paste caller; the uid authorization is dropped only

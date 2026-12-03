@@ -834,8 +834,6 @@ static bool ParseVirtualItem(napi_env env, napi_value obj, FuseNode &entry,
     return entry.type == 1 && ParseVirtualDirectory(env, obj, entry, depth, itemCount);
 }
 
-// Callback napi_values extracted from a VirtualFileInfo object and validated by
-// ExtractVirtualFileCallbacks before use.
 struct VirtualFileCallbacks {
     napi_value itemInfo = nullptr;
     napi_value onRead = nullptr;
@@ -843,8 +841,6 @@ struct VirtualFileCallbacks {
     napi_value onCancel = nullptr;
 };
 
-// napi_refs created from the VirtualFileInfo callbacks; ownership transfers to the
-// NapiFuseGetter provider they are handed to.
 struct VirtualFileCallbackRefs {
     napi_ref onReadRef = nullptr;
     napi_ref onStatRef = nullptr;

@@ -472,8 +472,6 @@ napi_value PasteDataNapi::GetMimeTypes(napi_env env, napi_callback_info info)
     return nMimeTypes;
 }
 
-// Appends one record to the data based on the JS value type the mimeType requires.
-// Must be called last by the caller: the early returns abort only the record add.
 static void AddRecordValueByType(napi_env env, napi_value value, const std::string &mimeType, PasteData &data)
 {
     bool isArrayBuffer = false;
@@ -575,8 +573,6 @@ bool PasteDataNapi::SetStringProp(
     return true;
 }
 
-// Restores the getters and entries carried by the source record instance so they
-// survive the JS-to-C++ record rebuild (delayed records and virtual file providers).
 static void RestoreRecordExtras(PasteDataRecordNapi *record, const std::shared_ptr<PasteDataRecord> &result)
 {
     if (record == nullptr || record->value_ == nullptr) {
@@ -612,8 +608,6 @@ static std::shared_ptr<PasteDataRecord> BuildRecordWithEntries(napi_env env, nap
     return result;
 }
 
-// Applies one plain string record property to the builder; returns false when the
-// property value is invalid, true when the property is not a string property.
 bool PasteDataNapi::ApplyStringRecordProp(
     napi_env env, const std::string &propName, napi_value propValueNapi, PasteDataRecord::Builder &builder)
 {
@@ -627,8 +621,6 @@ bool PasteDataNapi::ApplyStringRecordProp(
     return true;
 }
 
-// Applies one structured record property (want/pixelMap/data) to the builder;
-// returns false when the property value is invalid, true when not applicable.
 bool PasteDataNapi::ApplyObjectRecordProp(
     napi_env env, const std::string &propName, napi_value propValueNapi, PasteDataRecord::Builder &builder)
 {

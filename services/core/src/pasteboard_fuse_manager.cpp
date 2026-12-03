@@ -157,20 +157,10 @@ int32_t PasteboardFuseManager::OnGetData(int32_t userId)
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnGetData userId:%{public}d", userId);
     pid_t pid = IPCSkeleton::GetCallingPid();
     uid_t callingUid = static_cast<uid_t>(IPCSkeleton::GetCallingUid());
-    // Register the caller before queueing on mountMutex_: while this caller waits
-    // behind another user's mount lifecycle, its uid is already authorized so reads
-    // on a running session do not fail with EACCES in the meantime. The repeated
-    // registration after acquiring mountMutex_ below is idempotent.
     {
         std::lock_guard<std::mutex> lock(mutex_);
         RegisterPasteCallerLocked(userId, pid, callingUid);
     }
-    // Serialize the whole ensure-mounted lifecycle. Concurrent listeners queue here
-    // and then re-check the session state, reusing the session the first caller just
-    // created. Issuing a second MountUdmfClipFuse is never safe: the storage manager
-    // replaces the mount at the shared per-user path on every mount, which kills the
-    // live session, and a losing caller umounting the duplicate would remove the only
-    // live mount while apps are using it (open then fails with ENOENT).
     std::lock_guard<std::mutex> mountLock(mountMutex_);
     int32_t sessionState = 0;
     {
@@ -181,17 +171,11 @@ int32_t PasteboardFuseManager::OnGetData(int32_t userId)
         return 0;
     }
     if (sessionState == SESSION_DEAD) {
-        // The loop thread has already exited; StopSessionLoopLocked joins it, destroys
-        // the dead session and unmounts the stale fuse mount so a fresh one can be
-        // created below. Holding mountMutex_ keeps a concurrent stop or mount from
-        // interleaving with this cleanup.
         StopSessionLoopLocked(userId);
     }
     return StartFuseSessionLocked(userId);
 }
 
-// Requires mountMutex_ to be held by the caller and the session map to have no entry
-// for userId (every creator and stopper holds mountMutex_).
 int32_t PasteboardFuseManager::StartFuseSessionLocked(int32_t userId)
 {
     std::string mountPath = GetMountPath(userId);
@@ -211,9 +195,6 @@ int32_t PasteboardFuseManager::StartFuseSessionLocked(int32_t userId)
     }
     ret = StartSessionLoop(userId);
     if (ret != 0) {
-        // The FUSE connection did not come up (INIT handshake failed or timed out):
-        // tear the session down and unmount so the next OnGetData starts clean
-        // instead of committing a dead session that would serve a stale mount.
         StopSessionLoopLocked(userId);
         return ret;
     }
@@ -231,10 +212,6 @@ int32_t PasteboardFuseManager::StartSessionLoop(int32_t userId)
         }
         it->second.loopThread = std::thread([this, userId]() { LoopMain(userId); });
     }
-    // Wait for the kernel FUSE INIT handshake (or the loop dying) before committing
-    // the session, mirroring UdmfFuseController::Start: a session whose connection
-    // never comes up must fail here and be torn down, not serve a dead mount. The
-    // wait releases mutex_ while blocking, so the loop callbacks can still run.
     std::unique_lock<std::mutex> lock(mutex_);
     bool settled = initCondition_.wait_for(lock, std::chrono::seconds(FUSE_INIT_TIMEOUT_SECONDS),
         [this, userId]() {
@@ -321,21 +298,16 @@ void PasteboardFuseManager::InitHandler(void *userdata, struct fuse_conn_info *c
     conn->max_read = MAX_READ_SIZE;
     auto *sessionCtx = static_cast<SessionContext *>(userdata);
     if (sessionCtx != nullptr && sessionCtx->manager != nullptr) {
-        // The kernel FUSE INIT handshake completed, so the connection is alive. Wake
-        // StartSessionLoop so the session is only committed when it actually works.
         sessionCtx->manager->MarkInitDone(sessionCtx->userId);
     }
 }
 
 void PasteboardFuseManager::StopSessionLoop(int32_t userId)
 {
-    // Serialize with concurrent mounts: a stop interleaving a fresh mount would
-    // umount the mount another thread just established (apps then see ENOENT).
     std::lock_guard<std::mutex> mountLock(mountMutex_);
     StopSessionLoopLocked(userId);
 }
 
-// Requires mountMutex_ to be held by the caller.
 void PasteboardFuseManager::StopSessionLoopLocked(int32_t userId)
 {
     struct fuse_session *session = nullptr;

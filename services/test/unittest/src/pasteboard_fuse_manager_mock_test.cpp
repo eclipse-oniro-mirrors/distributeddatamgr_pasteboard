@@ -97,11 +97,6 @@ protected:
 
     void SetupAuthorizedContext(int32_t pid);
     void SetupUnauthorizedContext();
-    // Stubs the libfuse mocks for a successful session: fuse_session_new captures the
-    // SessionContext userdata and returns a fake session; the mocked loop simulates
-    // the kernel FUSE INIT handshake via InitHandler and then parks like the real
-    // loop until StopSessionLoop wakes the session's wake fd or the test sets
-    // releaseFlag. The test must set releaseFlag (or stop the session) before TearDown.
     void ExpectLiveSessionLoop(void **userdata, const std::shared_ptr<std::atomic<bool>> &releaseFlag);
 };
 
@@ -160,7 +155,6 @@ void PasteboardFuseManagerTest::ExpectLiveSessionLoop(
                     wakeFd = wakeIt->second.wakeFd;
                 }
             }
-            // Park like the real loop until StopSessionLoop wakes the wake fd.
             while (!releaseFlag->load()) {
                 if (wakeFd < 0) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1182,8 +1176,6 @@ HWTEST_F(PasteboardFuseManagerTest, OnGetData_ConcurrentMount_001, TestSize.Leve
     auto releaseFlag = std::make_shared<std::atomic<bool>>(false);
     ExpectLiveSessionLoop(&userdata, releaseFlag);
     auto mountCount = std::make_shared<std::atomic<int32_t>>(0);
-    // Slow mount simulates the storage manager IPC so the second caller surely
-    // arrives while the first one is still mounting.
     ON_CALL(*mountMock_, MountUdmfClipFuse(_, _, _))
         .WillByDefault(Invoke([mountCount](int32_t, const std::string &, int32_t &fuseFd) {
             fuseFd = 99;
@@ -1201,15 +1193,11 @@ HWTEST_F(PasteboardFuseManagerTest, OnGetData_ConcurrentMount_001, TestSize.Leve
     std::atomic<int32_t> firstRet{ -1 };
     std::atomic<int32_t> secondRet{ -1 };
     auto first = std::thread([this, &firstRet]() { firstRet = fuse_->OnGetData(TEST_USER_ID); });
-    // Wait until the first caller is inside the (slow) mount call, which means it
-    // holds the lifecycle lock, so the second caller surely queues behind it.
     constexpr int32_t MOUNT_STARTED_WAIT_MS = 2000;
     for (int32_t waited = 0; mountCount->load() == 0 && waited < MOUNT_STARTED_WAIT_MS;
          waited += 5) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    // EXPECT (not ASSERT): a fatal failure returning here would destroy the joinable
-    // thread below while it references locals, terminating the whole test binary.
     EXPECT_NE(mountCount->load(), 0);
     auto second = std::thread([this, &secondRet]() { secondRet = fuse_->OnGetData(TEST_USER_ID); });
     first.join();
@@ -1240,7 +1228,6 @@ HWTEST_F(PasteboardFuseManagerTest, OnGetData_InitFailed_001, TestSize.Level1)
         .WillOnce(Return(reinterpret_cast<struct fuse_session *>(0x11)));
     EXPECT_CALL(*fuseMock_, fuse_loop_cfg_create())
         .WillOnce(Return(reinterpret_cast<struct fuse_loop_config *>(0x22)));
-    // The loop dies immediately without the kernel INIT handshake.
     EXPECT_CALL(*fuseMock_, fuse_session_loop_mt(_, _)).WillOnce(Return(0));
     EXPECT_CALL(*mountMock_, MountUdmfClipFuse(TEST_USER_ID, _, _))
         .WillOnce(DoAll(SetArgReferee<2>(99), Return(0)));
@@ -1282,7 +1269,6 @@ HWTEST_F(PasteboardFuseManagerTest, OnGetData_SessionDeadRemount_001, TestSize.L
             umountCount->fetch_add(1);
             return 0;
         }));
-    // Inject a stale session whose loop died earlier.
     fuse_->fuseSessions_[TEST_USER_ID].running.store(false);
     fuse_->fuseSessions_[TEST_USER_ID].session = reinterpret_cast<struct fuse_session *>(0x33);
     fuse_->fuseSessions_[TEST_USER_ID].mountPath = fuse_->GetMountPath(TEST_USER_ID);
@@ -1307,8 +1293,6 @@ HWTEST_F(PasteboardFuseManagerTest, OnGetData_SessionDeadRemount_001, TestSize.L
  */
 HWTEST_F(PasteboardFuseManagerTest, OnGetData_ConcurrentReuse_001, TestSize.Level1)
 {
-    // Live-session reuse path: inject an initialized running session so concurrent
-    // callers hit the early return without touching the mount interfaces.
     fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
     fuse_->fuseSessions_[TEST_USER_ID].running.store(true);
     fuse_->fuseSessions_[TEST_USER_ID].initDone.store(true);
@@ -1371,15 +1355,11 @@ HWTEST_F(PasteboardFuseManagerTest, StopSessionLoop_WaitsForConcurrentMount_001,
 
     std::atomic<int32_t> mountRet{ -1 };
     auto mounter = std::thread([this, &mountRet]() { mountRet = fuse_->OnGetData(TEST_USER_ID); });
-    // Wait until the mounter is inside the (slow) mount call, which means it holds
-    // the lifecycle lock, so the stop request surely queues behind the mount.
     constexpr int32_t MOUNT_STARTED_WAIT_MS = 2000;
     for (int32_t waited = 0; mountCount->load() == 0 && waited < MOUNT_STARTED_WAIT_MS;
          waited += 5) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    // EXPECT (not ASSERT): a fatal failure returning here would destroy the joinable
-    // thread below while it references locals, terminating the whole test binary.
     EXPECT_NE(mountCount->load(), 0);
     auto stopper = std::thread([this]() { fuse_->OnRemoveData(TEST_USER_ID); });
     mounter.join();

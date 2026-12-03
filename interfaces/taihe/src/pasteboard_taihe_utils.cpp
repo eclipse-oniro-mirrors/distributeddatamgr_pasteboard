@@ -649,9 +649,6 @@ EntryValue UriStrategy::ConvertFromValueType(const std::string &mimeType, const 
     return uriStr;
 }
 
-// Creates the strategy for the mimeTypes handled after the virtualFile/arrayBuffer
-// fast paths: pixelmap/want accept their value directly, the text strategies only
-// string-holding values.
 static std::unique_ptr<ValueTypeStrategy> CreateRecordStrategyByMime(
     const pasteboardTaihe::ValueType &value, const std::string &mimeType)
 {

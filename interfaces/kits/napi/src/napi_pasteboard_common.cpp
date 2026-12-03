@@ -176,7 +176,6 @@ bool CheckExpression(napi_env env, bool flag, MiscServices::JSErrorCode errCode,
     return true;
 }
 
-// Validates the value argument against the JS type the mimeType requires.
 static bool CheckArgsValue(napi_env env, napi_value value, const std::string &mimeType)
 {
     if (mimeType == MIMETYPE_TEXT_URI || mimeType == MIMETYPE_TEXT_PLAIN || mimeType == MIMETYPE_TEXT_HTML) {
@@ -391,7 +390,6 @@ static napi_status ConvertCustomEntryValue(napi_env env, napi_value *result, con
     return napi_ok;
 }
 
-// Converts a text-like entry value (uri/plainText/htmlText) to a JS string result.
 static napi_status ConvertStringEntryValue(napi_env env, napi_value *result, const std::string &mimeType,
     const std::shared_ptr<PasteDataEntry> &value)
 {
