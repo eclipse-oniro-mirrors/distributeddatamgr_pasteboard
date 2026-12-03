@@ -176,6 +176,28 @@ bool CheckExpression(napi_env env, bool flag, MiscServices::JSErrorCode errCode,
     return true;
 }
 
+// Validates the value argument against the JS type the mimeType requires.
+static bool CheckArgsValue(napi_env env, napi_value value, const std::string &mimeType)
+{
+    if (mimeType == MIMETYPE_TEXT_URI || mimeType == MIMETYPE_TEXT_PLAIN || mimeType == MIMETYPE_TEXT_HTML) {
+        return CheckArgsType(env, value, napi_string, "Parameter error. The type of value must be string.");
+    }
+    if (mimeType == MIMETYPE_PIXELMAP) {
+        return CheckExpression(env, Media::PixelMapNapi::GetPixelMap(env, value) != nullptr,
+            JSErrorCode::INVALID_PARAMETERS, "Parameter error. Actual mimeType is not mimetype_pixelmap.");
+    }
+    if (mimeType == MIMETYPE_TEXT_WANT) {
+        AAFwk::Want want;
+        bool ret = OHOS::AppExecFwk::UnwrapWant(env, value, want);
+        return CheckExpression(env, ret, JSErrorCode::INVALID_PARAMETERS,
+            "Parameter error. Actual mimeType is not mimetype_text_want.");
+    }
+    bool isArrayBuffer = false;
+    PASTEBOARD_CALL_BASE(napi_is_arraybuffer(env, value, &isArrayBuffer), false);
+    return CheckExpression(env, isArrayBuffer, JSErrorCode::INVALID_PARAMETERS,
+        "Parameter error. The mimeType is not an arraybuffer.");
+}
+
 // Check Parameters of CreateData, CreateRecord and AddRecord
 bool CheckArgs(napi_env env, napi_value *argv, size_t argc, std::string &mimeType)
 {
@@ -197,31 +219,7 @@ bool CheckArgs(napi_env env, napi_value *argv, size_t argc, std::string &mimeTyp
         return false;
     }
 
-    if (mimeType == MIMETYPE_TEXT_URI || mimeType == MIMETYPE_TEXT_PLAIN || mimeType == MIMETYPE_TEXT_HTML) {
-        if (!CheckArgsType(env, argv[1], napi_string, "Parameter error. The type of value must be string.")) {
-            return false;
-        }
-    } else if (mimeType == MIMETYPE_PIXELMAP) {
-        if (!CheckExpression(env, Media::PixelMapNapi::GetPixelMap(env, argv[1]) != nullptr,
-                JSErrorCode::INVALID_PARAMETERS, "Parameter error. Actual mimeType is not mimetype_pixelmap.")) {
-            return false;
-        }
-    } else if (mimeType == MIMETYPE_TEXT_WANT) {
-        AAFwk::Want want;
-        ret = OHOS::AppExecFwk::UnwrapWant(env, argv[1], want);
-        if (!CheckExpression(env, ret, JSErrorCode::INVALID_PARAMETERS,
-            "Parameter error. Actual mimeType is not mimetype_text_want.")) {
-            return false;
-        }
-    } else {
-        bool isArrayBuffer = false;
-        PASTEBOARD_CALL_BASE(napi_is_arraybuffer(env, argv[1], &isArrayBuffer), false);
-        if (!CheckExpression(env, isArrayBuffer, JSErrorCode::INVALID_PARAMETERS,
-            "Parameter error. The mimeType is not an arraybuffer.")) {
-            return false;
-        }
-    }
-    return true;
+    return CheckArgsValue(env, argv[1], mimeType);
 }
 
 bool CheckArgsMimeType(napi_env env, napi_value in, std::string &mimeType)
@@ -366,69 +364,60 @@ bool UnifiedContextSetErr(const std::shared_ptr<GetUnifiedContextInfo> context, 
     return false;
 }
 
-static napi_status ConvertVirtualFileEntryValue(napi_env env, napi_value *result,
-    std::shared_ptr<PasteDataEntry> value)
-{
-    napi_create_object(env, result);
-    auto entryValue = value->GetValue();
-    auto obj = std::get_if<std::shared_ptr<UDMF::Object>>(&entryValue);
-    if (obj != nullptr && *obj != nullptr) {
-        std::string id;
-        std::string name;
-        int64_t size = 0;
-        int64_t modifyTime = 0;
-        int32_t type = 0;
-        if ((*obj)->GetValue<std::string>("id", id)) {
-            napi_value idVal = nullptr;
-            napi_create_string_utf8(env, id.c_str(), NAPI_AUTO_LENGTH, &idVal);
-            napi_set_named_property(env, *result, "id", idVal);
-        }
-        if ((*obj)->GetValue<std::string>("name", name)) {
-            napi_value nameVal = nullptr;
-            napi_create_string_utf8(env, name.c_str(), NAPI_AUTO_LENGTH, &nameVal);
-            napi_set_named_property(env, *result, "name", nameVal);
-        }
-        if ((*obj)->GetValue<int64_t>("size", size)) {
-            napi_value sizeVal = nullptr;
-            napi_create_int64(env, size, &sizeVal);
-            napi_set_named_property(env, *result, "size", sizeVal);
-        }
-        if ((*obj)->GetValue<int64_t>("modifyTime", modifyTime)) {
-            napi_value modifyTimeVal = nullptr;
-            napi_create_int64(env, modifyTime, &modifyTimeVal);
-            napi_set_named_property(env, *result, "modifyTime", modifyTimeVal);
-        }
-        if ((*obj)->GetValue<int32_t>("type", type)) {
-            napi_value typeVal = nullptr;
-            napi_create_int32(env, type, &typeVal);
-            napi_set_named_property(env, *result, "type", typeVal);
-        }
-    }
-    return napi_ok;
-}
-
 static napi_status ConvertCustomEntryValue(napi_env env, napi_value *result, const std::string &mimeType,
     std::shared_ptr<PasteDataEntry> value)
 {
+    std::vector<uint8_t> dataArray;
     std::shared_ptr<MineCustomData> customData = value->ConvertToCustomData();
-    if (customData == nullptr) {
-        return napi_generic_failure;
+    if (customData != nullptr) {
+        auto itemData = customData->GetItemData();
+        auto item = itemData.find(mimeType);
+        if (item != itemData.end()) {
+            dataArray = item->second;
+        }
     }
-    auto itemData = customData->GetItemData();
-    auto item = itemData.find(mimeType);
-    if (item == itemData.end()) {
-        return napi_generic_failure;
-    }
-    std::vector<uint8_t> dataArray = item->second;
     void *data = nullptr;
     size_t len = dataArray.size();
     PASTEBOARD_CALL_BASE(napi_create_arraybuffer(env, len, &data, result), napi_generic_failure);
+    if (len == 0) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "customData is empty, type=%{public}s", mimeType.c_str());
+        return napi_ok;
+    }
     if (memcpy_s(data, len, reinterpret_cast<const void *>(dataArray.data()), len) != 0) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "memcpy customData %{public}s failed, size=%{public}zu",
             mimeType.c_str(), len);
         return napi_generic_failure;
     }
     return napi_ok;
+}
+
+// Converts a text-like entry value (uri/plainText/htmlText) to a JS string result.
+static napi_status ConvertStringEntryValue(napi_env env, napi_value *result, const std::string &mimeType,
+    const std::shared_ptr<PasteDataEntry> &value)
+{
+    std::string str;
+    if (mimeType == MIMETYPE_TEXT_URI) {
+        std::shared_ptr<Uri> uri = value->ConvertToUri();
+        if (uri == nullptr) {
+            return napi_generic_failure;
+        }
+        str = uri->ToString();
+    } else if (mimeType == MIMETYPE_TEXT_PLAIN) {
+        std::shared_ptr<std::string> plain = value->ConvertToPlainText();
+        if (plain == nullptr) {
+            return napi_generic_failure;
+        }
+        str = *plain;
+    } else if (mimeType == MIMETYPE_TEXT_HTML) {
+        std::shared_ptr<std::string> html = value->ConvertToHtml();
+        if (html == nullptr) {
+            return napi_generic_failure;
+        }
+        str = *html;
+    } else {
+        return napi_generic_failure;
+    }
+    return napi_create_string_utf8(env, str.c_str(), str.size(), result);
 }
 
 napi_status ConvertEntryValue(napi_env env, napi_value *result, std::string &mimeType,
@@ -438,45 +427,26 @@ napi_status ConvertEntryValue(napi_env env, napi_value *result, std::string &mim
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "failed to find dataEntry, type=%{public}s", mimeType.c_str());
         return napi_generic_failure;
     }
-    if (value->GetUtdId() == "general.virtual-file") {
-        return ConvertVirtualFileEntryValue(env, result, value);
+    if (mimeType == MIMETYPE_TEXT_URI || mimeType == MIMETYPE_TEXT_PLAIN || mimeType == MIMETYPE_TEXT_HTML) {
+        return ConvertStringEntryValue(env, result, mimeType, value);
     }
-    if (mimeType == MIMETYPE_TEXT_URI) {
-        std::shared_ptr<Uri> uri = value->ConvertToUri();
-        if (uri == nullptr) {
-            return napi_generic_failure;
-        }
-        std::string str = uri->ToString();
-        return napi_create_string_utf8(env, str.c_str(), str.size(), result);
-    } else if (mimeType == MIMETYPE_TEXT_PLAIN) {
-        std::shared_ptr<std::string> str = value->ConvertToPlainText();
-        if (str == nullptr) {
-            return napi_generic_failure;
-        }
-        return napi_create_string_utf8(env, str->c_str(), str->size(), result);
-    } else if (mimeType == MIMETYPE_TEXT_HTML) {
-        std::shared_ptr<std::string> str = value->ConvertToHtml();
-        if (str == nullptr) {
-            return napi_generic_failure;
-        }
-        return napi_create_string_utf8(env, str->c_str(), str->size(), result);
-    } else if (mimeType == MIMETYPE_PIXELMAP) {
+    if (mimeType == MIMETYPE_PIXELMAP) {
         std::shared_ptr<Media::PixelMap> pixelMap = value->ConvertToPixelMap();
         if (pixelMap == nullptr) {
             return napi_generic_failure;
         }
         *result = Media::PixelMapNapi::CreatePixelMap(env, pixelMap);
         return napi_ok;
-    } else if (mimeType == MIMETYPE_TEXT_WANT) {
+    }
+    if (mimeType == MIMETYPE_TEXT_WANT) {
         std::shared_ptr<AAFwk::Want> want = value->ConvertToWant();
         if (want == nullptr) {
             return napi_generic_failure;
         }
         *result = AppExecFwk::WrapWant(env, *want);
         return napi_ok;
-    } else {
-        return ConvertCustomEntryValue(env, result, mimeType, value);
     }
+    return ConvertCustomEntryValue(env, result, mimeType, value);
 }
 
 bool GetNativeValue(napi_env env, const std::string &type, napi_value valueNapi, EntryValue &value)

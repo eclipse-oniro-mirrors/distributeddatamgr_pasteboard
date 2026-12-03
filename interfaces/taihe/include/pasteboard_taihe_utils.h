@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,12 +26,15 @@ namespace OHOS {
 namespace MiscServices {
 class ValueTypeStrategy {
 public:
+    virtual bool CheckValueType(const pasteboardTaihe::ValueType &value) = 0;
     virtual void AddRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData) = 0;
     virtual void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) = 0;
     virtual std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) = 0;
+    virtual void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) = 0;
     virtual pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) = 0;
     virtual EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) = 0;
@@ -40,12 +43,15 @@ public:
 
 class ArrayBufferStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
@@ -53,12 +59,15 @@ public:
 
 class PixelMapStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
@@ -66,12 +75,15 @@ public:
 
 class WantStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
@@ -79,12 +91,15 @@ public:
 
 class HtmlStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
@@ -92,12 +107,15 @@ public:
 
 class TextStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
@@ -105,12 +123,15 @@ public:
 
 class UriStrategy : public ValueTypeStrategy {
 public:
+    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> &pasteData) override;
     std::shared_ptr<PasteDataRecord> CreateRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;
+    void AddEntry(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
+        std::shared_ptr<PasteDataRecord> record) override;
     pasteboardTaihe::ValueType ConvertToValueType(
         const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry) override;
     EntryValue ConvertFromValueType(const std::string &mimeType, const pasteboardTaihe::ValueType &value) override;

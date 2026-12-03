@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021 Huawei Device Co., Ltd.
+ * Copyright (C) 2021-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -63,6 +63,10 @@ private:
     static PasteDataNapi *RemoveAndGetRecordCommon(napi_env env, napi_callback_info info, uint32_t &index);
     static std::shared_ptr<MiscServices::PasteDataRecord> ParseRecord(napi_env env, napi_value &recordNapi);
     static bool SetStringProp(napi_env env, const std::string &propName, napi_value &propValueNapi,
+        MiscServices::PasteDataRecord::Builder &builder);
+    static bool ApplyStringRecordProp(napi_env env, const std::string &propName, napi_value propValueNapi,
+        MiscServices::PasteDataRecord::Builder &builder);
+    static bool ApplyObjectRecordProp(napi_env env, const std::string &propName, napi_value propValueNapi,
         MiscServices::PasteDataRecord::Builder &builder);
     static napi_value SetProperty(napi_env env, napi_callback_info info);
     static void SetProperty(napi_env env, napi_value in, PasteDataNapi *obj);
