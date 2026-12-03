@@ -26,16 +26,6 @@
 namespace OHOS {
 namespace MiscServices {
 
-bool ArrayBufferStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_arrayBuffer()) {
-        return true;
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be arraybuffer.");
-    return false;
-}
-
 void ArrayBufferStrategy::AddRecord(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData)
 {
@@ -116,21 +106,6 @@ EntryValue ArrayBufferStrategy::ConvertFromValueType(
     taihe::array<uint8_t> arrayBuffer = value.get_arrayBuffer_ref();
     std::vector<uint8_t> valueVec = std::vector<uint8_t>(arrayBuffer.begin(), arrayBuffer.end());
     return valueVec;
-}
-
-bool PixelMapStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_pixelMapOrWant()) {
-        uintptr_t ptr = value.get_pixelMapOrWant_ref();
-        ani_object obj = reinterpret_cast<ani_object>(ptr);
-        if (obj != nullptr &&
-            OHOS::Media::PixelMapTaiheAni::GetNativePixelMap(taihe::get_env(), obj) != nullptr) {
-            return true;
-        }
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be pixelMap.");
-    return false;
 }
 
 void PixelMapStrategy::AddRecord(
@@ -237,21 +212,6 @@ EntryValue PixelMapStrategy::ConvertFromValueType(const std::string &mimeType, c
     return pixelMap;
 }
 
-bool WantStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_pixelMapOrWant()) {
-        uintptr_t ptr = value.get_pixelMapOrWant_ref();
-        ani_object obj = reinterpret_cast<ani_object>(ptr);
-        OHOS::AAFwk::Want want;
-        if (obj != nullptr && OHOS::AppExecFwk::UnwrapWant(taihe::get_env(), obj, want)) {
-            return true;
-        }
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be Want.");
-    return false;
-}
-
 void WantStrategy::AddRecord(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData)
 {
@@ -352,16 +312,6 @@ EntryValue WantStrategy::ConvertFromValueType(const std::string &mimeType, const
     return wantPtr;
 }
 
-bool HtmlStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_string()) {
-        return true;
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be string.");
-    return false;
-}
-
 void HtmlStrategy::AddRecord(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData)
 {
@@ -430,16 +380,6 @@ EntryValue HtmlStrategy::ConvertFromValueType(const std::string &mimeType, const
     }
     std::string html(value.get_string_ref());
     return html;
-}
-
-bool TextStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_string()) {
-        return true;
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be string.");
-    return false;
 }
 
 void TextStrategy::AddRecord(
@@ -534,16 +474,6 @@ static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecordFromValue(
         return nullptr;
     }
     return MakeVirtualFileRecord(mimeType, vfEntry, vfGetter);
-}
-
-bool UriStrategy::CheckValueType(const pasteboardTaihe::ValueType &value)
-{
-    if (value.holds_string() || value.holds_virtualFile()) {
-        return true;
-    }
-    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-        "Parameter error. The type of value must be string or VirtualFileInfo.");
-    return false;
 }
 
 void UriStrategy::AddRecord(

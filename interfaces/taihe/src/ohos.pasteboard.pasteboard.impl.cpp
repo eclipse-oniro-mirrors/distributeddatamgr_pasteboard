@@ -237,9 +237,6 @@ public:
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy for entry failed");
             return;
         }
-        if (!strategy->CheckValueType(value)) {
-            return;
-        }
         strategy->AddEntry(mimeType, value, this->record_);
     }
 
@@ -346,16 +343,6 @@ public:
                 "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
             return;
         }
-        // NAPI CheckArgs: validate the mimeType-value correspondence via the strategy the mimeType calls for.
-        auto checkStrategy = StrategyFactory::CreateStrategyForEntry(mimeTypeStr);
-        if (checkStrategy == nullptr) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy failed");
-            return;
-        }
-        if (!checkStrategy->CheckValueType(value)) {
-            return;
-        }
-        // NAPI PasteDataNapi::AddRecord: dispatch by the value type.
         auto strategy = StrategyFactory::CreateStrategyForRecord(value, mimeTypeStr);
         if (strategy == nullptr) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy failed");
@@ -1285,9 +1272,6 @@ PasteboardTaihe::PasteData CreateDataByValue(
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy failed");
         return data;
     }
-    if (!strategy->CheckValueType(value)) {
-        return data;
-    }
     strategy->CreateData(mimeTypeStr, value, pasteData);
     if (pasteData == nullptr) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create pasteData failed");
@@ -1436,9 +1420,6 @@ ohos::pasteboard::pasteboard::PasteDataRecord CreateRecord(
     auto strategy = StrategyFactory::CreateStrategyForData(mimeTypeStr);
     if (strategy == nullptr) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy for data failed");
-        return record;
-    }
-    if (!strategy->CheckValueType(value)) {
         return record;
     }
     auto dataRecord = strategy->CreateRecord(mimeTypeStr, value);

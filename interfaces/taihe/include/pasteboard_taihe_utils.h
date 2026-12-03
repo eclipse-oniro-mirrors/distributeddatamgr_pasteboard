@@ -26,7 +26,6 @@ namespace OHOS {
 namespace MiscServices {
 class ValueTypeStrategy {
 public:
-    virtual bool CheckValueType(const pasteboardTaihe::ValueType &value) = 0;
     virtual void AddRecord(
         const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData) = 0;
     virtual void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -43,7 +42,6 @@ public:
 
 class ArrayBufferStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -59,7 +57,6 @@ public:
 
 class PixelMapStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -75,7 +72,6 @@ public:
 
 class WantStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -91,7 +87,6 @@ public:
 
 class HtmlStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -107,7 +102,6 @@ public:
 
 class TextStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
@@ -123,7 +117,6 @@ public:
 
 class UriStrategy : public ValueTypeStrategy {
 public:
-    bool CheckValueType(const pasteboardTaihe::ValueType &value) override;
     void AddRecord(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
         std::shared_ptr<PasteData> pasteData) override;
     void CreateData(const std::string &mimeType, const pasteboardTaihe::ValueType &value,
