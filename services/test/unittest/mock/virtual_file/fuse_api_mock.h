@@ -113,4 +113,10 @@ private:
     struct fuse_context mockContext_{};
 };
 // NOLINTEND
+
+// Overrides the libc eventfd symbol so tests can force the wake-fd creation
+// failure branch in PasteboardFuseManager::CreateFuseSessionLocked. While the
+// fail count is positive, eventfd() returns -1/EINVAL once per unit and
+// consumes one unit; otherwise it delegates to the real syscall.
+void SetFuseEventfdFailCount(int32_t count);
 #endif // FUSE_API_MOCK_H

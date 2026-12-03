@@ -15,8 +15,34 @@
 
 #include "fuse_api_mock.h"
 
+#include <atomic>
+#include <cerrno>
+#include <sys/eventfd.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 // Mock implementations of the libfuse C API; snake_case names are required.
 // NOLINTBEGIN
+
+static std::atomic<int32_t> g_eventfdFailCount{ 0 };
+
+void SetFuseEventfdFailCount(int32_t count)
+{
+    g_eventfdFailCount.store(count);
+}
+
+// Symbol override for the libc eventfd(): same interposition technique as the
+// libfuse mocks above, so CreateFuseSessionLocked can be driven into its
+// wake-fd failure branch. Delegates to the real syscall when not forced.
+int eventfd(unsigned int initval, int flags)
+{
+    if (g_eventfdFailCount.load() > 0) {
+        g_eventfdFailCount.fetch_sub(1);
+        errno = EINVAL;
+        return -1;
+    }
+    return static_cast<int>(syscall(SYS_eventfd2, initval, static_cast<long>(flags)));
+}
 
 FuseApiMock::FuseApiMock()
 {
