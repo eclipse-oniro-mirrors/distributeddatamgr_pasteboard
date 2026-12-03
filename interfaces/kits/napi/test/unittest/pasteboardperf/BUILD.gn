@@ -12,6 +12,7 @@
 # limitations under the License.
 
 import("//build/test.gni")
+import("//foundation/distributeddatamgr/pasteboard/pasteboard.gni")
 
 module_output_path = "pasteboard/pasteboard"
 
@@ -25,5 +26,8 @@ ohos_js_unittest("PasteBoardPerfJSTest") {
 
 group("unittest") {
   testonly = true
-  deps = [ ":PasteBoardPerfJSTest" ]
+  deps = []
+  if (!pasteboard_qemu_enabled) {
+    deps += [ ":PasteBoardPerfJSTest" ]
+  }
 }
