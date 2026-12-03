@@ -892,6 +892,10 @@ int PasteboardFuseManager::ReadByPath(const HandlerContext &ctx, const std::stri
     size_t size, off_t offset, struct fuse_file_info *fi)
 {
     auto self = ctx.self;
+    if (self == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "ReadByPath context is invalid");
+        return -EACCES;
+    }
     int32_t fd = static_cast<int32_t>(fi->fh);
     FdEntry fdEntry;
     sptr<IPasteboardFuseGetter> provider;
