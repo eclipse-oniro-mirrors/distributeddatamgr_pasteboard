@@ -15,9 +15,17 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <memory>
+#include <thread>
 #include <utility>
+#include <vector>
+
+#include <poll.h>
+#include <unistd.h>
 
 #include "fuse_api_mock.h"
 #include "fuse_mount_api_mock.h"
@@ -89,6 +97,12 @@ protected:
 
     void SetupAuthorizedContext(int32_t pid);
     void SetupUnauthorizedContext();
+    // Stubs the libfuse mocks for a successful session: fuse_session_new captures the
+    // SessionContext userdata and returns a fake session; the mocked loop simulates
+    // the kernel FUSE INIT handshake via InitHandler and then parks like the real
+    // loop until StopSessionLoop wakes the session's wake fd or the test sets
+    // releaseFlag. The test must set releaseFlag (or stop the session) before TearDown.
+    void ExpectLiveSessionLoop(void **userdata, const std::shared_ptr<std::atomic<bool>> &releaseFlag);
 };
 
 void PasteboardFuseManagerTest::SetUpTestCase(void) {}
@@ -125,6 +139,43 @@ void PasteboardFuseManagerTest::SetupUnauthorizedContext()
     fuseMock_->mockContext_.uid = static_cast<uid_t>(UNAUTHORIZED_PID);
     fuseMock_->mockContext_.private_data = &sessionCtx_;
     EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(&fuseMock_->mockContext_));
+}
+
+void PasteboardFuseManagerTest::ExpectLiveSessionLoop(
+    void **userdata, const std::shared_ptr<std::atomic<bool>> &releaseFlag)
+{
+    EXPECT_CALL(*fuseMock_, fuse_session_new(_, _, _, _))
+        .WillOnce(DoAll(SaveArg<3>(userdata), Return(reinterpret_cast<struct fuse_session *>(0x11))));
+    EXPECT_CALL(*fuseMock_, fuse_loop_cfg_create())
+        .WillOnce(Return(reinterpret_cast<struct fuse_loop_config *>(0x22)));
+    EXPECT_CALL(*fuseMock_, fuse_session_loop_mt(_, _))
+        .WillOnce(Invoke([this, userdata, releaseFlag](struct fuse_session *, struct fuse_loop_config *) {
+            struct fuse_conn_info conn{};
+            PasteboardFuseManager::InitHandler(*userdata, &conn);
+            int wakeFd = -1;
+            {
+                std::lock_guard<std::mutex> lock(fuse_->mutex_);
+                auto wakeIt = fuse_->fuseSessions_.find(TEST_USER_ID);
+                if (wakeIt != fuse_->fuseSessions_.end()) {
+                    wakeFd = wakeIt->second.wakeFd;
+                }
+            }
+            // Park like the real loop until StopSessionLoop wakes the wake fd.
+            while (!releaseFlag->load()) {
+                if (wakeFd < 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+                struct pollfd wakePoll = { wakeFd, POLLIN, 0 };
+                int pollRet = poll(&wakePoll, 1, 10);
+                if (pollRet > 0 && (wakePoll.revents & POLLIN) != 0) {
+                    uint64_t value = 0;
+                    (void)read(wakeFd, &value, sizeof(value));
+                    break;
+                }
+            }
+            return 0;
+        }));
 }
 
 // ===== Lifecycle Tests =====
@@ -1113,6 +1164,232 @@ HWTEST_F(PasteboardFuseManagerTest, StopSessionLoop_NoSession_001, TestSize.Leve
 {
     fuse_->StopSessionLoop(TEST_USER_ID);
     SUCCEED();
+}
+
+// ===== OnGetData Concurrent Mount Lifecycle Serialization =====
+
+/**
+ * @tc.name: OnGetData_ConcurrentMount_001
+ * @tc.desc: concurrent OnGetData must issue a single mount and never umount the
+ *           shared live mount; a duplicate mount used to replace the live mount
+ *           (storage manager umounts the shared path first) and the losing caller
+ *           then umounted the only live mount, so app open() failed with ENOENT
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnGetData_ConcurrentMount_001, TestSize.Level1)
+{
+    void *userdata = nullptr;
+    auto releaseFlag = std::make_shared<std::atomic<bool>>(false);
+    ExpectLiveSessionLoop(&userdata, releaseFlag);
+    auto mountCount = std::make_shared<std::atomic<int32_t>>(0);
+    // Slow mount simulates the storage manager IPC so the second caller surely
+    // arrives while the first one is still mounting.
+    ON_CALL(*mountMock_, MountUdmfClipFuse(_, _, _))
+        .WillByDefault(Invoke([mountCount](int32_t, const std::string &, int32_t &fuseFd) {
+            fuseFd = 99;
+            mountCount->fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            return 0;
+        }));
+    auto umountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, UMountUdmfClipFuse(_, _))
+        .WillByDefault(Invoke([umountCount](int32_t, const std::string &) {
+            umountCount->fetch_add(1);
+            return 0;
+        }));
+
+    std::atomic<int32_t> firstRet{ -1 };
+    std::atomic<int32_t> secondRet{ -1 };
+    auto first = std::thread([this, &firstRet]() { firstRet = fuse_->OnGetData(TEST_USER_ID); });
+    // Wait until the first caller is inside the (slow) mount call, which means it
+    // holds the lifecycle lock, so the second caller surely queues behind it.
+    constexpr int32_t MOUNT_STARTED_WAIT_MS = 2000;
+    for (int32_t waited = 0; mountCount->load() == 0 && waited < MOUNT_STARTED_WAIT_MS;
+         waited += 5) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // EXPECT (not ASSERT): a fatal failure returning here would destroy the joinable
+    // thread below while it references locals, terminating the whole test binary.
+    EXPECT_NE(mountCount->load(), 0);
+    auto second = std::thread([this, &secondRet]() { secondRet = fuse_->OnGetData(TEST_USER_ID); });
+    first.join();
+    second.join();
+
+    EXPECT_EQ(firstRet.load(), 0);
+    EXPECT_EQ(secondRet.load(), 0);
+    EXPECT_EQ(mountCount->load(), 1);
+    EXPECT_EQ(umountCount->load(), 0);
+    {
+        std::lock_guard<std::mutex> lock(fuse_->mutex_);
+        EXPECT_EQ(fuse_->fuseSessions_.count(TEST_USER_ID), 1u);
+        EXPECT_TRUE(fuse_->fuseSessions_[TEST_USER_ID].initDone.load());
+    }
+    releaseFlag->store(true);
+}
+
+/**
+ * @tc.name: OnGetData_InitFailed_001
+ * @tc.desc: when the FUSE loop exits before the kernel INIT handshake, OnGetData
+ *           must fail, tear the session down and unmount instead of committing a
+ *           dead-at-birth session that would serve a stale mount
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnGetData_InitFailed_001, TestSize.Level1)
+{
+    EXPECT_CALL(*fuseMock_, fuse_session_new(_, _, _, _))
+        .WillOnce(Return(reinterpret_cast<struct fuse_session *>(0x11)));
+    EXPECT_CALL(*fuseMock_, fuse_loop_cfg_create())
+        .WillOnce(Return(reinterpret_cast<struct fuse_loop_config *>(0x22)));
+    // The loop dies immediately without the kernel INIT handshake.
+    EXPECT_CALL(*fuseMock_, fuse_session_loop_mt(_, _)).WillOnce(Return(0));
+    EXPECT_CALL(*mountMock_, MountUdmfClipFuse(TEST_USER_ID, _, _))
+        .WillOnce(DoAll(SetArgReferee<2>(99), Return(0)));
+    auto umountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, UMountUdmfClipFuse(_, _))
+        .WillByDefault(Invoke([umountCount](int32_t, const std::string &) {
+            umountCount->fetch_add(1);
+            return 0;
+        }));
+
+    int32_t ret = fuse_->OnGetData(TEST_USER_ID);
+    EXPECT_NE(ret, 0);
+    EXPECT_EQ(umountCount->load(), 1);
+    std::lock_guard<std::mutex> lock(fuse_->mutex_);
+    EXPECT_EQ(fuse_->fuseSessions_.count(TEST_USER_ID), 0u);
+}
+
+/**
+ * @tc.name: OnGetData_SessionDeadRemount_001
+ * @tc.desc: a session whose loop died earlier must be stopped (single stale umount)
+ *           and a fresh mount plus session created in the same OnGetData call
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnGetData_SessionDeadRemount_001, TestSize.Level1)
+{
+    void *userdata = nullptr;
+    auto releaseFlag = std::make_shared<std::atomic<bool>>(false);
+    ExpectLiveSessionLoop(&userdata, releaseFlag);
+    auto mountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, MountUdmfClipFuse(_, _, _))
+        .WillByDefault(Invoke([mountCount](int32_t, const std::string &, int32_t &fuseFd) {
+            fuseFd = 99;
+            mountCount->fetch_add(1);
+            return 0;
+        }));
+    auto umountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, UMountUdmfClipFuse(_, _))
+        .WillByDefault(Invoke([umountCount](int32_t, const std::string &) {
+            umountCount->fetch_add(1);
+            return 0;
+        }));
+    // Inject a stale session whose loop died earlier.
+    fuse_->fuseSessions_[TEST_USER_ID].running.store(false);
+    fuse_->fuseSessions_[TEST_USER_ID].session = reinterpret_cast<struct fuse_session *>(0x33);
+    fuse_->fuseSessions_[TEST_USER_ID].mountPath = fuse_->GetMountPath(TEST_USER_ID);
+
+    int32_t ret = fuse_->OnGetData(TEST_USER_ID);
+    EXPECT_EQ(ret, 0);
+    EXPECT_EQ(mountCount->load(), 1);
+    EXPECT_EQ(umountCount->load(), 1);
+    {
+        std::lock_guard<std::mutex> lock(fuse_->mutex_);
+        EXPECT_EQ(fuse_->fuseSessions_.count(TEST_USER_ID), 1u);
+        EXPECT_TRUE(fuse_->fuseSessions_[TEST_USER_ID].initDone.load());
+    }
+    releaseFlag->store(true);
+}
+
+/**
+ * @tc.name: OnGetData_ConcurrentReuse_001
+ * @tc.desc: multiple concurrent OnGetData with a live session must all return 0
+ *           without touching the mount interfaces
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnGetData_ConcurrentReuse_001, TestSize.Level1)
+{
+    // Live-session reuse path: inject an initialized running session so concurrent
+    // callers hit the early return without touching the mount interfaces.
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID] = static_cast<uid_t>(TEST_PID);
+    fuse_->fuseSessions_[TEST_USER_ID].running.store(true);
+    fuse_->fuseSessions_[TEST_USER_ID].initDone.store(true);
+    auto mountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, MountUdmfClipFuse(_, _, _))
+        .WillByDefault(Invoke([mountCount](int32_t, const std::string &, int32_t &fuseFd) {
+            fuseFd = 99;
+            mountCount->fetch_add(1);
+            return 0;
+        }));
+    auto umountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, UMountUdmfClipFuse(_, _))
+        .WillByDefault(Invoke([umountCount](int32_t, const std::string &) {
+            umountCount->fetch_add(1);
+            return 0;
+        }));
+
+    constexpr int32_t CALLER_COUNT = 4;
+    std::vector<int32_t> results(CALLER_COUNT, -1);
+    std::vector<std::thread> callers;
+    for (int32_t i = 0; i < CALLER_COUNT; ++i) {
+        callers.emplace_back([this, i, &results]() { results[i] = fuse_->OnGetData(TEST_USER_ID); });
+    }
+    for (auto &caller : callers) {
+        caller.join();
+    }
+    for (int32_t i = 0; i < CALLER_COUNT; ++i) {
+        EXPECT_EQ(results[i], 0);
+    }
+    EXPECT_EQ(mountCount->load(), 0);
+    EXPECT_EQ(umountCount->load(), 0);
+}
+
+/**
+ * @tc.name: StopSessionLoop_WaitsForConcurrentMount_001
+ * @tc.desc: a stop request (OnRemoveData) arriving while another thread is mounting
+ *           must wait for the mount to finish and then stop it, instead of leaving
+ *           a live session behind or umounting a mount being established
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, StopSessionLoop_WaitsForConcurrentMount_001, TestSize.Level1)
+{
+    void *userdata = nullptr;
+    auto releaseFlag = std::make_shared<std::atomic<bool>>(false);
+    ExpectLiveSessionLoop(&userdata, releaseFlag);
+    auto mountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, MountUdmfClipFuse(_, _, _))
+        .WillByDefault(Invoke([mountCount](int32_t, const std::string &, int32_t &fuseFd) {
+            fuseFd = 99;
+            mountCount->fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return 0;
+        }));
+    auto umountCount = std::make_shared<std::atomic<int32_t>>(0);
+    ON_CALL(*mountMock_, UMountUdmfClipFuse(_, _))
+        .WillByDefault(Invoke([umountCount](int32_t, const std::string &) {
+            umountCount->fetch_add(1);
+            return 0;
+        }));
+
+    std::atomic<int32_t> mountRet{ -1 };
+    auto mounter = std::thread([this, &mountRet]() { mountRet = fuse_->OnGetData(TEST_USER_ID); });
+    // Wait until the mounter is inside the (slow) mount call, which means it holds
+    // the lifecycle lock, so the stop request surely queues behind the mount.
+    constexpr int32_t MOUNT_STARTED_WAIT_MS = 2000;
+    for (int32_t waited = 0; mountCount->load() == 0 && waited < MOUNT_STARTED_WAIT_MS;
+         waited += 5) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // EXPECT (not ASSERT): a fatal failure returning here would destroy the joinable
+    // thread below while it references locals, terminating the whole test binary.
+    EXPECT_NE(mountCount->load(), 0);
+    auto stopper = std::thread([this]() { fuse_->OnRemoveData(TEST_USER_ID); });
+    mounter.join();
+    stopper.join();
+
+    EXPECT_EQ(mountRet.load(), 0);
+    EXPECT_EQ(mountCount->load(), 1);
+    EXPECT_EQ(umountCount->load(), 1);
+    std::lock_guard<std::mutex> lock(fuse_->mutex_);
+    EXPECT_EQ(fuse_->fuseSessions_.count(TEST_USER_ID), 0u);
 }
 
 // ===== ReadHandler Zero-Size Branch =====

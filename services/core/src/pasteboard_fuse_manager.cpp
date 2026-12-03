@@ -15,6 +15,7 @@
 
 #include "pasteboard_fuse_manager.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <fcntl.h>
@@ -156,6 +157,21 @@ int32_t PasteboardFuseManager::OnGetData(int32_t userId)
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnGetData userId:%{public}d", userId);
     pid_t pid = IPCSkeleton::GetCallingPid();
     uid_t callingUid = static_cast<uid_t>(IPCSkeleton::GetCallingUid());
+    // Register the caller before queueing on mountMutex_: while this caller waits
+    // behind another user's mount lifecycle, its uid is already authorized so reads
+    // on a running session do not fail with EACCES in the meantime. The repeated
+    // registration after acquiring mountMutex_ below is idempotent.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RegisterPasteCallerLocked(userId, pid, callingUid);
+    }
+    // Serialize the whole ensure-mounted lifecycle. Concurrent listeners queue here
+    // and then re-check the session state, reusing the session the first caller just
+    // created. Issuing a second MountUdmfClipFuse is never safe: the storage manager
+    // replaces the mount at the shared per-user path on every mount, which kills the
+    // live session, and a losing caller umounting the duplicate would remove the only
+    // live mount while apps are using it (open then fails with ENOENT).
+    std::lock_guard<std::mutex> mountLock(mountMutex_);
     int32_t sessionState = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -165,10 +181,19 @@ int32_t PasteboardFuseManager::OnGetData(int32_t userId)
         return 0;
     }
     if (sessionState == SESSION_DEAD) {
-        // The loop thread has already exited; StopSessionLoop joins it, destroys the dead
-        // session and unmounts the stale fuse mount so a fresh one can be created below.
-        StopSessionLoop(userId);
+        // The loop thread has already exited; StopSessionLoopLocked joins it, destroys
+        // the dead session and unmounts the stale fuse mount so a fresh one can be
+        // created below. Holding mountMutex_ keeps a concurrent stop or mount from
+        // interleaving with this cleanup.
+        StopSessionLoopLocked(userId);
     }
+    return StartFuseSessionLocked(userId);
+}
+
+// Requires mountMutex_ to be held by the caller and the session map to have no entry
+// for userId (every creator and stopper holds mountMutex_).
+int32_t PasteboardFuseManager::StartFuseSessionLocked(int32_t userId)
+{
     std::string mountPath = GetMountPath(userId);
     int32_t fuseFd = -1;
     int32_t ret = MountFuse(userId, mountPath, fuseFd);
@@ -179,26 +204,75 @@ int32_t PasteboardFuseManager::OnGetData(int32_t userId)
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (fuseSessions_.count(userId) > 0) {
-            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-                "FUSE session already created by another thread, cleaning up duplicate mount");
-            UMountFuse(userId, mountPath);
-            return 0;
-        }
         ret = CreateFuseSessionLocked(userId, mountPath, fuseFd);
         if (ret != 0) {
             return ret;
         }
-        StartSessionLoop(userId);
+    }
+    ret = StartSessionLoop(userId);
+    if (ret != 0) {
+        // The FUSE connection did not come up (INIT handshake failed or timed out):
+        // tear the session down and unmount so the next OnGetData starts clean
+        // instead of committing a dead session that would serve a stale mount.
+        StopSessionLoopLocked(userId);
+        return ret;
     }
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "FUSE mounted and session started for userId:%{public}d", userId);
     return 0;
 }
 
-void PasteboardFuseManager::StartSessionLoop(int32_t userId)
+int32_t PasteboardFuseManager::StartSessionLoop(int32_t userId)
 {
-    auto &session = fuseSessions_[userId];
-    session.loopThread = std::thread([this, userId]() { LoopMain(userId); });
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = fuseSessions_.find(userId);
+        if (it == fuseSessions_.end()) {
+            return -1;
+        }
+        it->second.loopThread = std::thread([this, userId]() { LoopMain(userId); });
+    }
+    // Wait for the kernel FUSE INIT handshake (or the loop dying) before committing
+    // the session, mirroring UdmfFuseController::Start: a session whose connection
+    // never comes up must fail here and be torn down, not serve a dead mount. The
+    // wait releases mutex_ while blocking, so the loop callbacks can still run.
+    std::unique_lock<std::mutex> lock(mutex_);
+    bool settled = initCondition_.wait_for(lock, std::chrono::seconds(FUSE_INIT_TIMEOUT_SECONDS),
+        [this, userId]() {
+            auto it = fuseSessions_.find(userId);
+            return it == fuseSessions_.end() || !it->second.running.load() || it->second.initDone.load();
+        });
+    auto it = fuseSessions_.find(userId);
+    if (!settled || it == fuseSessions_.end() || !it->second.running.load()) {
+        int32_t ret = settled ? -EIO : -ETIMEDOUT;
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "FUSE session not initialized, userId:%{public}d, ret:%{public}d", userId, ret);
+        return ret;
+    }
+    return 0;
+}
+
+void PasteboardFuseManager::MarkInitDone(int32_t userId)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = fuseSessions_.find(userId);
+        if (it != fuseSessions_.end()) {
+            it->second.initDone = true;
+        }
+    }
+    initCondition_.notify_all();
+}
+
+void PasteboardFuseManager::MarkSessionDead(int32_t userId)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = fuseSessions_.find(userId);
+        if (it != fuseSessions_.end()) {
+            it->second.running = false;
+        }
+    }
+    initCondition_.notify_all();
 }
 
 void PasteboardFuseManager::LoopMain(int32_t userId)
@@ -213,12 +287,14 @@ void PasteboardFuseManager::LoopMain(int32_t userId)
         session = it->second.session;
     }
     if (session == nullptr) {
+        MarkSessionDead(userId);
         return;
     }
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "FUSE session loop started, userId:%{public}d", userId);
     struct fuse_loop_config *loopConfig = fuse_loop_cfg_create();
     if (loopConfig == nullptr) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "fuse_loop_cfg_create failed, userId:%{public}d", userId);
+        MarkSessionDead(userId);
         return;
     }
     fuse_loop_cfg_set_idle_threads(loopConfig, 1);
@@ -228,21 +304,14 @@ void PasteboardFuseManager::LoopMain(int32_t userId)
     int32_t ret = fuse_session_loop_mt(session, loopConfig);
     fuse_loop_cfg_destroy(loopConfig);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "FUSE loop ended, userId:%{public}d, ret:%{public}d", userId, ret);
-    {
-        // Mark the session dead so the next OnGetData detects it, cleans up and remounts
-        // instead of serving a stale fuse mount. The normal stop path erases the session
-        // from the map, in which case this lookup is a no-op.
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = fuseSessions_.find(userId);
-        if (it != fuseSessions_.end()) {
-            it->second.running = false;
-        }
-    }
+    // Mark the session dead so the next OnGetData detects it, cleans up and remounts
+    // instead of serving a stale fuse mount. The normal stop path erases the session
+    // from the map, in which case this lookup is a no-op.
+    MarkSessionDead(userId);
 }
 
 void PasteboardFuseManager::InitHandler(void *userdata, struct fuse_conn_info *conn)
 {
-    (void)userdata;
     if (conn == nullptr) {
         return;
     }
@@ -250,9 +319,24 @@ void PasteboardFuseManager::InitHandler(void *userdata, struct fuse_conn_info *c
     // fuse_session_new(), otherwise the INIT handshake fails with EPROTO and the
     // session loop exits immediately. Keep it in sync with MAX_READ_SIZE.
     conn->max_read = MAX_READ_SIZE;
+    auto *sessionCtx = static_cast<SessionContext *>(userdata);
+    if (sessionCtx != nullptr && sessionCtx->manager != nullptr) {
+        // The kernel FUSE INIT handshake completed, so the connection is alive. Wake
+        // StartSessionLoop so the session is only committed when it actually works.
+        sessionCtx->manager->MarkInitDone(sessionCtx->userId);
+    }
 }
 
 void PasteboardFuseManager::StopSessionLoop(int32_t userId)
+{
+    // Serialize with concurrent mounts: a stop interleaving a fresh mount would
+    // umount the mount another thread just established (apps then see ENOENT).
+    std::lock_guard<std::mutex> mountLock(mountMutex_);
+    StopSessionLoopLocked(userId);
+}
+
+// Requires mountMutex_ to be held by the caller.
+void PasteboardFuseManager::StopSessionLoopLocked(int32_t userId)
 {
     struct fuse_session *session = nullptr;
     std::string mountPath;
