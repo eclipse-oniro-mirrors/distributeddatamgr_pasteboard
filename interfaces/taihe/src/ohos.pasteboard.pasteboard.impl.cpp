@@ -92,6 +92,7 @@ constexpr int32_t PROGRESS_MAX_PERCENT = 100;
 
 namespace {
 constexpr uint32_t SYNC_TIMEOUT = 3500;
+
 class PasteDataRecordImpl {
 public:
     PasteDataRecordImpl()
@@ -223,7 +224,7 @@ public:
         std::string mimeType(type);
         if (mimeType == "") {
             taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-                "Parameter error. the first param should be object or string.");
+                "Parameter error. mimeType cannot be empty.");
             return;
         }
         if (mimeType.size() > MIMETYPE_MAX_SIZE) {
@@ -231,23 +232,12 @@ public:
                 "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
             return;
         }
-        if (mimeType == VIRTUAL_FILE_MIMETYPE && value.holds_virtualFile()) {
-            std::shared_ptr<PasteDataEntry> vfEntry;
-            OHOS::sptr<IPasteboardFuseGetter> vfGetter;
-            if (BuildVirtualFileEntry(mimeType, value.get_virtualFile_ref(), vfEntry, vfGetter)) {
-                this->record_->AddEntry(VIRTUAL_FILE_UTD, vfEntry);
-                this->record_->SetFuseGetter(vfGetter);
-            }
-            return;
-        }
         auto strategy = StrategyFactory::CreateStrategyForEntry(mimeType);
         if (strategy == nullptr) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy for entry failed");
             return;
         }
-        auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
-        auto entry = std::make_shared<PasteDataEntry>(utdType, strategy->ConvertFromValueType(mimeType, value));
-        this->record_->AddEntry(utdType, entry);
+        strategy->AddEntry(mimeType, value, this->record_);
     }
 
     taihe::array<taihe::string> GetValidTypes(taihe::array_view<taihe::string> types)
@@ -664,57 +654,6 @@ static std::map<uint32_t, std::shared_ptr<OHOS::UDMF::EntryGetter>> CollectEntry
         }
     }
     return entryGetters;
-}
-
-static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecord(const std::string &mimeType,
-    const std::shared_ptr<PasteDataEntry> &entry, const OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
-{
-    PasteDataRecord::Builder builder(mimeType);
-    auto record = builder.Build();
-    if (record == nullptr) {
-        return nullptr;
-    }
-    record->AddEntry(VIRTUAL_FILE_UTD, entry);
-    record->SetFuseGetter(fuseGetter);
-    return record;
-}
-
-static PasteboardTaihe::PasteData CreateVirtualFileData(const std::string &mimeType,
-    const PasteboardTaihe::VirtualFileInfo &vfi)
-{
-    PasteboardTaihe::PasteData data = taihe::make_holder<PasteDataImpl, PasteboardTaihe::PasteData>();
-    PasteDataImpl *dataImpl = reinterpret_cast<PasteDataImpl *>(data->GetPasteDataImpl());
-    if (dataImpl == nullptr) {
-        return data;
-    }
-    std::shared_ptr<PasteDataEntry> entry;
-    OHOS::sptr<IPasteboardFuseGetter> fuseGetterPtr;
-    if (!BuildVirtualFileEntry(mimeType, vfi, entry, fuseGetterPtr)) {
-        return data;
-    }
-    auto record = MakeVirtualFileRecord(mimeType, entry, fuseGetterPtr);
-    if (record == nullptr) {
-        return data;
-    }
-    auto pasteData = std::make_shared<PasteData>();
-    pasteData->AddRecord(record);
-    dataImpl->SetPasteData(pasteData);
-    return data;
-}
-
-static PasteboardTaihe::PasteDataRecord CreateVirtualFileRecord(const std::string &mimeType,
-    const PasteboardTaihe::VirtualFileInfo &vfi)
-{
-    std::shared_ptr<PasteDataEntry> entry;
-    OHOS::sptr<IPasteboardFuseGetter> fuseGetterPtr;
-    if (!BuildVirtualFileEntry(mimeType, vfi, entry, fuseGetterPtr)) {
-        return taihe::make_holder<PasteDataRecordImpl, PasteboardTaihe::PasteDataRecord>();
-    }
-    auto record = MakeVirtualFileRecord(mimeType, entry, fuseGetterPtr);
-    if (record == nullptr) {
-        return taihe::make_holder<PasteDataRecordImpl, PasteboardTaihe::PasteDataRecord>();
-    }
-    return taihe::make_holder<PasteDataRecordImpl, PasteboardTaihe::PasteDataRecord>(record);
 }
 
 class SystemPasteboardImpl {
@@ -1327,9 +1266,6 @@ PasteboardTaihe::PasteData CreateDataByValue(
             "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
         return data;
     }
-    if (mimeTypeStr == VIRTUAL_FILE_MIMETYPE && value.holds_virtualFile()) {
-        return CreateVirtualFileData(mimeTypeStr, value.get_virtualFile_ref());
-    }
     std::shared_ptr<PasteData> pasteData;
     auto strategy = StrategyFactory::CreateStrategyForData(mimeTypeStr);
     if (strategy == nullptr) {
@@ -1473,16 +1409,13 @@ ohos::pasteboard::pasteboard::PasteDataRecord CreateRecord(
     auto mimeTypeStr = std::string(mimeType);
     if (mimeTypeStr == "") {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-            "Parameter error. the first param should be object or string.");
+            "Parameter error. mimeType cannot be empty.");
         return record;
     }
     if (mimeTypeStr.size() > MIMETYPE_MAX_SIZE) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
         return record;
-    }
-    if (mimeTypeStr == VIRTUAL_FILE_MIMETYPE && value.holds_virtualFile()) {
-        return CreateVirtualFileRecord(mimeTypeStr, value.get_virtualFile_ref());
     }
     auto strategy = StrategyFactory::CreateStrategyForData(mimeTypeStr);
     if (strategy == nullptr) {

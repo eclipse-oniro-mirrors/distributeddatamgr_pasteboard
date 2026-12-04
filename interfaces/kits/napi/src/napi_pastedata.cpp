@@ -472,10 +472,73 @@ napi_value PasteDataNapi::GetMimeTypes(napi_env env, napi_callback_info info)
     return nMimeTypes;
 }
 
+static void AddRecordValueByType(napi_env env, napi_value value, const std::string &mimeType, PasteData &data)
+{
+    bool isArrayBuffer = false;
+    NAPI_CALL_RETURN_VOID(env, napi_is_arraybuffer(env, value, &isArrayBuffer));
+    if (isArrayBuffer) {
+        void *dataPtr = nullptr;
+        size_t dataLen = 0;
+        NAPI_CALL_RETURN_VOID(env, napi_get_arraybuffer_info(env, value, &dataPtr, &dataLen));
+        data.AddKvRecord(mimeType,
+            std::vector<uint8_t>(reinterpret_cast<uint8_t *>(dataPtr),
+                reinterpret_cast<uint8_t *>(dataPtr) + dataLen));
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "isArrayBuffer is true, dataLen=%{public}zu", dataLen);
+        return;
+    }
+    if (mimeType == MIMETYPE_PIXELMAP) {
+        std::shared_ptr<PixelMap> pixelMap = PixelMapNapi::GetPixelMap(env, value);
+        data.AddPixelMapRecord(pixelMap);
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "mimeType is MIMETYPE_PIXELMAP");
+        return;
+    }
+    if (mimeType == MIMETYPE_TEXT_WANT) {
+        OHOS::AAFwk::Want want;
+        AppExecFwk::UnwrapWant(env, value, want);
+        data.AddWantRecord(std::make_shared<OHOS::AAFwk::Want>(want));
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "mimeType is MIMETYPE_TEXT_WANT");
+        return;
+    }
+
+    std::string str;
+    if (!GetValue(env, value, str)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "Failed to GetValue!");
+        return;
+    }
+    if (mimeType == MIMETYPE_TEXT_HTML) {
+        data.AddHtmlRecord(str);
+    } else if (mimeType == MIMETYPE_TEXT_PLAIN) {
+        data.AddTextRecord(str);
+    } else {
+        data.AddUriRecord(OHOS::Uri(str));
+    }
+}
+
 void PasteDataNapi::AddRecord(napi_env env, napi_value *argv, size_t argc, PasteDataNapi *obj)
 {
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "AddRecordV9!");
     std::string mimeType;
+    napi_valuetype mimeTypeType = napi_undefined;
+    napi_typeof(env, argv[0], &mimeTypeType);
+    if (mimeTypeType != napi_string) {
+        napi_throw_error(env, "401", "Parameter error. The type of mimeType must be string.");
+        return;
+    }
+    size_t mimeTypeLen = 0;
+    napi_get_value_string_utf8(env, argv[0], nullptr, 0, &mimeTypeLen);
+    mimeType.resize(mimeTypeLen);
+    napi_get_value_string_utf8(env, argv[0], mimeType.data(), mimeTypeLen + 1, &mimeTypeLen);
+    // 2: addRecord with a mimeType and a value has 2 args at least.
+    if (argc >= static_cast<size_t>(ARGC_TYPE_SET2) && mimeType == MIMETYPE_TEXT_URI &&
+        IsVirtualFileInfo(env, argv[1])) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "AddRecord VirtualFile");
+        if (obj == nullptr || obj->value_ == nullptr) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "AddRecord obj invalid");
+            return;
+        }
+        AddVirtualFileRecord(env, obj->value_, mimeType, argv[1]);
+        return;
+    }
     if (!CheckArgs(env, argv, argc, mimeType)) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "AddRecord Parameters invalid");
         return;
@@ -487,43 +550,7 @@ void PasteDataNapi::AddRecord(napi_env env, napi_value *argv, size_t argc, Paste
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "AddRecord obj invalid");
         return;
     }
-    bool isArrayBuffer = false;
-    NAPI_CALL_RETURN_VOID(env, napi_is_arraybuffer(env, argv[1], &isArrayBuffer));
-    if (isArrayBuffer) {
-        void *data = nullptr;
-        size_t dataLen = 0;
-        NAPI_CALL_RETURN_VOID(env, napi_get_arraybuffer_info(env, argv[1], &data, &dataLen));
-        obj->value_->AddKvRecord(mimeType,
-            std::vector<uint8_t>(reinterpret_cast<uint8_t *>(data), reinterpret_cast<uint8_t *>(data) + dataLen));
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "isArrayBuffer is true, dataLen=%{public}zu", dataLen);
-        return;
-    }
-    if (mimeType == MIMETYPE_PIXELMAP) {
-        std::shared_ptr<PixelMap> pixelMap = PixelMapNapi::GetPixelMap(env, argv[1]);
-        obj->value_->AddPixelMapRecord(pixelMap);
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "mimeType is MIMETYPE_PIXELMAP");
-        return;
-    } else if (mimeType == MIMETYPE_TEXT_WANT) {
-        OHOS::AAFwk::Want want;
-        AppExecFwk::UnwrapWant(env, argv[1], want);
-        obj->value_->AddWantRecord(std::make_shared<OHOS::AAFwk::Want>(want));
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_JS_NAPI, "mimeType is MIMETYPE_TEXT_WANT");
-        return;
-    }
-
-    std::string str;
-    bool ret = GetValue(env, argv[1], str);
-    if (!ret) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "Failed to GetValue!");
-        return;
-    }
-    if (mimeType == MIMETYPE_TEXT_HTML) {
-        obj->value_->AddHtmlRecord(str);
-    } else if (mimeType == MIMETYPE_TEXT_PLAIN) {
-        obj->value_->AddTextRecord(str);
-    } else {
-        obj->value_->AddUriRecord(OHOS::Uri(str));
-    }
+    AddRecordValueByType(env, argv[1], mimeType, *obj->value_);
 }
 
 bool PasteDataNapi::SetStringProp(
@@ -546,6 +573,25 @@ bool PasteDataNapi::SetStringProp(
     return true;
 }
 
+static void RestoreRecordExtras(PasteDataRecordNapi *record, const std::shared_ptr<PasteDataRecord> &result)
+{
+    if (record == nullptr || record->value_ == nullptr) {
+        return;
+    }
+    if (record->value_->GetEntryGetter() != nullptr) {
+        result->SetEntryGetter(record->value_->GetEntryGetter());
+        result->SetDelayRecordFlag(true);
+    }
+    if (record->value_->GetFuseGetter() != nullptr) {
+        result->SetFuseGetter(record->value_->GetFuseGetter());
+    }
+    for (const auto &pasteDataEntry : record->value_->GetEntries()) {
+        if (pasteDataEntry != nullptr) {
+            result->AddEntry(pasteDataEntry->GetUtdId(), pasteDataEntry);
+        }
+    }
+}
+
 static std::shared_ptr<PasteDataRecord> BuildRecordWithEntries(napi_env env, napi_value &recordNapi,
     PasteDataRecord::Builder &builder)
 {
@@ -557,26 +603,50 @@ static std::shared_ptr<PasteDataRecord> BuildRecordWithEntries(napi_env env, nap
 
     PasteDataRecordNapi *record = nullptr;
     napi_unwrap(env, recordNapi, reinterpret_cast<void **>(&record));
-    if (record != nullptr && record->value_ != nullptr &&
-        record->value_->GetEntryGetter() != nullptr) {
-        result->SetEntryGetter(record->value_->GetEntryGetter());
-        result->SetDelayRecordFlag(true);
-    }
-    if (record != nullptr && record->value_ != nullptr &&
-        record->value_->GetFuseGetter() != nullptr) {
-        result->SetFuseGetter(record->value_->GetFuseGetter());
-    }
-
-    if (record != nullptr && record->value_ != nullptr && !record->value_->GetEntries().empty()) {
-        for (const auto& pasteDataEntry : record->value_->GetEntries()) {
-            if (pasteDataEntry == nullptr) {
-                continue;
-            }
-            result->AddEntry(pasteDataEntry->GetUtdId(), pasteDataEntry);
-        }
-    }
+    RestoreRecordExtras(record, result);
 
     return result;
+}
+
+bool PasteDataNapi::ApplyStringRecordProp(
+    napi_env env, const std::string &propName, napi_value propValueNapi, PasteDataRecord::Builder &builder)
+{
+    if (propName != "mimeType" && propName != "htmlText" && propName != "plainText" && propName != "uri") {
+        return true;
+    }
+    if (!SetStringProp(env, propName, propValueNapi, builder)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "SetStringProp fail");
+        return false;
+    }
+    return true;
+}
+
+bool PasteDataNapi::ApplyObjectRecordProp(
+    napi_env env, const std::string &propName, napi_value propValueNapi, PasteDataRecord::Builder &builder)
+{
+    if (propName == "want") {
+        AAFwk::Want want;
+        if (OHOS::AppExecFwk::UnwrapWant(env, propValueNapi, want) != true) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "UnwrapWant fail");
+            return false;
+        }
+        builder.SetWant(std::make_shared<AAFwk::Want>(want));
+        return true;
+    }
+    if (propName == "pixelMap") {
+        std::shared_ptr<PixelMap> pixelMap = PixelMapNapi::GetPixelMap(env, propValueNapi);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(pixelMap != nullptr, false, PASTEBOARD_MODULE_CLIENT,
+            "GetPixelMap fail, pixelMap is null");
+        builder.SetPixelMap(pixelMap);
+        return true;
+    }
+    if (propName == "data") {
+        std::shared_ptr<MineCustomData> customData = PasteDataRecordNapi::GetNativeKvData(env, propValueNapi);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(customData != nullptr, false, PASTEBOARD_MODULE_CLIENT,
+            "GetNativeKvData fail, customData is null");
+        builder.SetCustomData(customData);
+    }
+    return true;
 }
 
 std::shared_ptr<MiscServices::PasteDataRecord> PasteDataNapi::ParseRecord(napi_env env, napi_value &recordNapi)
@@ -598,28 +668,11 @@ std::shared_ptr<MiscServices::PasteDataRecord> PasteDataNapi::ParseRecord(napi_e
         std::string propName = str;
         PASTEBOARD_HILOGI(PASTEBOARD_MODULE_JS_NAPI, "propName = %{public}s,", propName.c_str());
 
-        if (propName == "mimeType" || propName == "htmlText" || propName == "plainText" || propName == "uri") {
-            if (!SetStringProp(env, propName, propValueNapi, builder)) {
-                PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "SetStringProp fail");
-                return nullptr;
-            }
-        } else if (propName == "want") {
-            AAFwk::Want want;
-            if (OHOS::AppExecFwk::UnwrapWant(env, propValueNapi, want) != true) {
-                PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "UnwrapWant fail");
-                return nullptr;
-            }
-            builder.SetWant(std::make_shared<AAFwk::Want>(want));
-        } else if (propName == "pixelMap") {
-            std::shared_ptr<PixelMap> pixelMap = PixelMapNapi::GetPixelMap(env, propValueNapi);
-            PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(pixelMap != nullptr, nullptr, PASTEBOARD_MODULE_CLIENT,
-                "GetPixelMap fail, pixelMap is null");
-            builder.SetPixelMap(pixelMap);
-        } else if (propName == "data") {
-            std::shared_ptr<MineCustomData> customData = PasteDataRecordNapi::GetNativeKvData(env, propValueNapi);
-            PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(customData != nullptr, nullptr, PASTEBOARD_MODULE_CLIENT,
-                "GetNativeKvData fail, customData is null");
-            builder.SetCustomData(customData);
+        if (!ApplyStringRecordProp(env, propName, propValueNapi, builder)) {
+            return nullptr;
+        }
+        if (!ApplyObjectRecordProp(env, propName, propValueNapi, builder)) {
+            return nullptr;
         }
     }
     return BuildRecordWithEntries(env, recordNapi, builder);

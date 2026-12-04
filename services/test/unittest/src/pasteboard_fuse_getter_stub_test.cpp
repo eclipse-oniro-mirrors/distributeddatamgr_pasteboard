@@ -38,6 +38,7 @@ namespace OHOS {
 namespace {
 constexpr uint32_t NATIVE_TOKEN_ID = 0x1001; // non-zero, maps to TOKEN_NATIVE
 constexpr uint32_t HAP_TOKEN_ID = 0x1002; // non-zero, maps to TOKEN_HAP
+constexpr pid_t OTHER_UID = 3053;
 constexpr uint32_t TEST_RECORD_ID = 7;
 constexpr int64_t TEST_OFFSET = 0;
 constexpr int32_t TEST_LENGTH = 16;
@@ -280,6 +281,31 @@ HWTEST_F(PasteboardFuseGetterStubTest, OnRemoteRequestTest007, TestSize.Level1)
     EXPECT_EQ(ret, ERR_OK);
     EXPECT_EQ(reply.ReadInt32(), 0); // result
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "OnRemoteRequestTest007 end");
+}
+
+/* *
+ * @tc.name: OnRemoteRequestTest008
+ * @tc.desc: native caller whose uid is not on the clipboard uid whitelist ->
+ *           IsNativeCallingToken returns false -> reject with ERR_INVALID_VALUE.
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseGetterStubTest, OnRemoteRequestTest008, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "OnRemoteRequestTest008 start");
+    EXPECT_CALL(ipcMock_, GetCallingTokenID()).WillRepeatedly(Return(NATIVE_TOKEN_ID));
+    EXPECT_CALL(ipcMock_, GetTokenTypeFlag(NATIVE_TOKEN_ID)).WillRepeatedly(Return(ATokenTypeEnum::TOKEN_NATIVE));
+    EXPECT_CALL(ipcMock_, GetCallingUid()).WillRepeatedly(Return(OTHER_UID));
+    auto stub = std::make_shared<TestFuseGetterStub>();
+    EXPECT_CALL(*stub, OnRead(testing::_, testing::_, testing::_, testing::_, testing::_)).Times(0);
+
+    MessageParcel data;
+    data.WriteInterfaceToken(stub->GetDescriptor());
+    MessageParcel reply;
+    MessageOption option;
+    int ret = stub->OnRemoteRequest(
+        static_cast<uint32_t>(PasteboardFuseGetterInterfaceCode::ON_READ), data, reply, option);
+    EXPECT_EQ(ret, ERR_INVALID_VALUE);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "OnRemoteRequestTest008 end");
 }
 
 /* ===== HandleRead branches ===== */

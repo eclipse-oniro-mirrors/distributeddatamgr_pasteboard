@@ -38,6 +38,7 @@ namespace MiscServicesNapi {
 constexpr size_t MAX_CONCURRENT_FUSE_READS = 5;
 constexpr size_t READ_ARG_COUNT = 3;
 constexpr size_t PROMISE_HANDLER_COUNT = 2;
+constexpr const char *VIRTUAL_FILE_UTD = "general.virtual-file";
 
 static bool IsValidFileId(const std::string &id)
 {
@@ -833,10 +834,23 @@ static bool ParseVirtualItem(napi_env env, napi_value obj, FuseNode &entry,
     return entry.type == 1 && ParseVirtualDirectory(env, obj, entry, depth, itemCount);
 }
 
+struct VirtualFileCallbacks {
+    napi_value itemInfo = nullptr;
+    napi_value onRead = nullptr;
+    napi_value onStat = nullptr;
+    napi_value onCancel = nullptr;
+};
+
+struct VirtualFileCallbackRefs {
+    napi_ref onReadRef = nullptr;
+    napi_ref onStatRef = nullptr;
+    napi_ref onCancelRef = nullptr;
+};
+
 static napi_value BuildVirtualFileResult(napi_env env, const std::string &mimeType,
-    const FuseNode &info, napi_ref onReadRef, napi_ref onStatRef, napi_ref onCancelRef)
+    const FuseNode &info, const VirtualFileCallbackRefs &refs)
 {
-    auto provider = sptr<NapiFuseGetter>::MakeSptr(env, onReadRef, onStatRef, onCancelRef, info);
+    auto provider = sptr<NapiFuseGetter>::MakeSptr(env, refs.onReadRef, refs.onStatRef, refs.onCancelRef, info);
     if (provider == nullptr) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "create NapiFuseGetter failed");
         return nullptr;
@@ -851,7 +865,7 @@ static napi_value BuildVirtualFileResult(napi_env env, const std::string &mimeTy
     obj->value_["treeBlob"] = SerializeTree(info);
 
     auto entry = std::make_shared<PasteDataEntry>();
-    entry->SetUtdId("general.virtual-file");
+    entry->SetUtdId(VIRTUAL_FILE_UTD);
     entry->SetMimeType(mimeType);
     entry->SetValue(std::shared_ptr<UDMF::Object>(obj));
 
@@ -860,7 +874,7 @@ static napi_value BuildVirtualFileResult(napi_env env, const std::string &mimeTy
     if (record == nullptr) {
         return nullptr;
     }
-    record->AddEntry("general.virtual-file", entry);
+    record->AddEntry(VIRTUAL_FILE_UTD, entry);
     record->SetFuseGetter(provider);
 
     auto pasteData = std::make_shared<PasteData>();
@@ -881,42 +895,39 @@ static napi_value BuildVirtualFileResult(napi_env env, const std::string &mimeTy
     return instance;
 }
 
-static void MakeVirtualFileRefs(napi_env env, napi_value onRead, napi_value onStat, napi_value onCancel,
-    napi_ref &onReadRef, napi_ref &onStatRef, napi_ref &onCancelRef)
+static VirtualFileCallbackRefs MakeVirtualFileRefs(napi_env env, const VirtualFileCallbacks &callbacks)
 {
-    napi_create_reference(env, onRead, 1, &onReadRef);
-    if (onStat != nullptr) {
-        napi_valuetype vt;
-        napi_typeof(env, onStat, &vt);
+    VirtualFileCallbackRefs refs;
+    napi_create_reference(env, callbacks.onRead, 1, &refs.onReadRef);
+    if (callbacks.onStat != nullptr) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, callbacks.onStat, &vt);
         if (vt == napi_function) {
-            napi_create_reference(env, onStat, 1, &onStatRef);
+            napi_create_reference(env, callbacks.onStat, 1, &refs.onStatRef);
         }
     }
-    napi_create_reference(env, onCancel, 1, &onCancelRef);
+    napi_create_reference(env, callbacks.onCancel, 1, &refs.onCancelRef);
+    return refs;
 }
 
-static bool BuildVirtualFileEntry(napi_env env, napi_value itemInfo, napi_value onRead, napi_value onStat,
-    napi_value onCancel, const std::string &mimeType, std::shared_ptr<PasteDataEntry> &entry,
-    sptr<NapiFuseGetter> &provider)
+static bool BuildVirtualFileEntry(napi_env env, const VirtualFileCallbacks &callbacks,
+    const std::string &mimeType, std::shared_ptr<PasteDataEntry> &entry, sptr<NapiFuseGetter> &provider)
 {
     FuseNode rootEntry;
     uint32_t itemCount = 0;
-    if (!ParseVirtualItem(env, itemInfo, rootEntry, 0, itemCount)) {
+    if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
         return false;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).
     napi_valuetype onStatType = napi_undefined;
-    napi_typeof(env, onStat, &onStatType);
+    napi_typeof(env, callbacks.onStat, &onStatType);
     if (onStatType != napi_function && !rootEntry.HasValidFileSizes()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileSize is invalid");
         napi_throw_error(env, "401", "Parameter error: fileSize is invalid");
         return false;
     }
-    napi_ref onReadRef = nullptr;
-    napi_ref onStatRef = nullptr;
-    napi_ref onCancelRef = nullptr;
-    MakeVirtualFileRefs(env, onRead, onStat, onCancel, onReadRef, onStatRef, onCancelRef);
-    provider = sptr<NapiFuseGetter>::MakeSptr(env, onReadRef, onStatRef, onCancelRef, rootEntry);
+    VirtualFileCallbackRefs refs = MakeVirtualFileRefs(env, callbacks);
+    provider = sptr<NapiFuseGetter>::MakeSptr(env, refs.onReadRef, refs.onStatRef, refs.onCancelRef, rootEntry);
     if (provider == nullptr) {
         return false;
     }
@@ -928,35 +939,34 @@ static bool BuildVirtualFileEntry(napi_env env, napi_value itemInfo, napi_value 
     obj->value_["type"] = rootEntry.type;
     obj->value_["treeBlob"] = SerializeTree(rootEntry);
     entry = std::make_shared<PasteDataEntry>();
-    entry->SetUtdId("general.virtual-file");
+    entry->SetUtdId(VIRTUAL_FILE_UTD);
     entry->SetMimeType(mimeType);
     entry->SetValue(std::shared_ptr<UDMF::Object>(obj));
     return true;
 }
 
-static bool ExtractVirtualFileCallbacks(napi_env env, napi_value vfiValue, napi_value &itemInfo,
-    napi_value &onRead, napi_value &onStat, napi_value &onCancel)
+static bool ExtractVirtualFileCallbacks(napi_env env, napi_value vfiValue, VirtualFileCallbacks &callbacks)
 {
-    napi_get_named_property(env, vfiValue, "itemInfo", &itemInfo);
-    napi_get_named_property(env, vfiValue, "onRead", &onRead);
-    napi_get_named_property(env, vfiValue, "onStat", &onStat);
-    napi_get_named_property(env, vfiValue, "onCancel", &onCancel);
+    napi_get_named_property(env, vfiValue, "itemInfo", &callbacks.itemInfo);
+    napi_get_named_property(env, vfiValue, "onRead", &callbacks.onRead);
+    napi_get_named_property(env, vfiValue, "onStat", &callbacks.onStat);
+    napi_get_named_property(env, vfiValue, "onCancel", &callbacks.onCancel);
     napi_valuetype onReadType = napi_undefined;
-    napi_typeof(env, onRead, &onReadType);
+    napi_typeof(env, callbacks.onRead, &onReadType);
     if (onReadType != napi_function) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "onRead is required and must be a function");
         napi_throw_error(env, "401", "Parameter error: onRead is required");
         return false;
     }
     napi_valuetype onCancelType = napi_undefined;
-    napi_typeof(env, onCancel, &onCancelType);
+    napi_typeof(env, callbacks.onCancel, &onCancelType);
     if (onCancelType != napi_function) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "onCancel is required and must be a function");
         napi_throw_error(env, "401", "Parameter error: onCancel is required");
         return false;
     }
     napi_valuetype itemInfoType = napi_undefined;
-    napi_typeof(env, itemInfo, &itemInfoType);
+    napi_typeof(env, callbacks.itemInfo, &itemInfoType);
     if (itemInfoType != napi_object) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "itemInfo is required and must be an object");
         napi_throw_error(env, "401", "Parameter error: itemInfo is required");
@@ -967,58 +977,58 @@ static bool ExtractVirtualFileCallbacks(napi_env env, napi_value vfiValue, napi_
 
 static napi_value CreateVirtualFileData(napi_env env, const std::string &mimeType, napi_value vfiValue)
 {
-    napi_value itemInfo = nullptr;
-    napi_value onRead = nullptr;
-    napi_value onStat = nullptr;
-    napi_value onCancel = nullptr;
-    if (!ExtractVirtualFileCallbacks(env, vfiValue, itemInfo, onRead, onStat, onCancel)) {
+    VirtualFileCallbacks callbacks;
+    if (!ExtractVirtualFileCallbacks(env, vfiValue, callbacks)) {
         return nullptr;
     }
 
     FuseNode rootEntry;
     uint32_t itemCount = 0;
-    if (!ParseVirtualItem(env, itemInfo, rootEntry, 0, itemCount)) {
+    if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
         return nullptr;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).
     napi_valuetype onStatType = napi_undefined;
-    napi_typeof(env, onStat, &onStatType);
+    napi_typeof(env, callbacks.onStat, &onStatType);
     if (onStatType != napi_function && !rootEntry.HasValidFileSizes()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileSize is invalid");
         napi_throw_error(env, "401", "Parameter error: fileSize is invalid");
         return nullptr;
     }
 
-    napi_ref onReadRef = nullptr;
-    napi_ref onStatRef = nullptr;
-    napi_ref onCancelRef = nullptr;
-    MakeVirtualFileRefs(env, onRead, onStat, onCancel, onReadRef, onStatRef, onCancelRef);
+    VirtualFileCallbackRefs refs = MakeVirtualFileRefs(env, callbacks);
 
-    return BuildVirtualFileResult(env, mimeType, rootEntry, onReadRef, onStatRef, onCancelRef);
+    return BuildVirtualFileResult(env, mimeType, rootEntry, refs);
 }
 constexpr size_t MAX_ARGS = 6;
-static napi_value CreateVirtualFileRecord(napi_env env, const std::string &mimeType, napi_value vfiValue)
+static bool MakeVirtualFileRecord(napi_env env, const std::string &mimeType, napi_value vfiValue,
+    std::shared_ptr<PasteDataRecord> &record)
 {
-    napi_value itemInfo = nullptr;
-    napi_value onRead = nullptr;
-    napi_value onStat = nullptr;
-    napi_value onCancel = nullptr;
-    if (!ExtractVirtualFileCallbacks(env, vfiValue, itemInfo, onRead, onStat, onCancel)) {
-        return nullptr;
+    VirtualFileCallbacks callbacks;
+    if (!ExtractVirtualFileCallbacks(env, vfiValue, callbacks)) {
+        return false;
     }
     std::shared_ptr<PasteDataEntry> entry;
     sptr<NapiFuseGetter> provider;
-    if (!BuildVirtualFileEntry(env, itemInfo, onRead, onStat, onCancel, mimeType, entry, provider)) {
-        return nullptr;
+    if (!BuildVirtualFileEntry(env, callbacks, mimeType, entry, provider)) {
+        return false;
     }
     PasteDataRecord::Builder builder(mimeType);
-    auto record = builder.Build();
+    record = builder.Build();
     if (record == nullptr) {
+        return false;
+    }
+    record->AddEntry(VIRTUAL_FILE_UTD, entry);
+    record->SetFuseGetter(provider);
+    return true;
+}
+
+static napi_value CreateVirtualFileRecord(napi_env env, const std::string &mimeType, napi_value vfiValue)
+{
+    std::shared_ptr<PasteDataRecord> record;
+    if (!MakeVirtualFileRecord(env, mimeType, vfiValue, record)) {
         return nullptr;
     }
-    record->AddEntry("general.virtual-file", entry);
-    record->SetFuseGetter(provider);
-
     napi_value instance = nullptr;
     if (!PasteDataRecordNapi::NewInstanceByRecord(env, instance, record)) {
         return nullptr;
@@ -1032,21 +1042,32 @@ bool AddVirtualFileEntry(napi_env env, std::shared_ptr<PasteDataRecord> record,
     if (record == nullptr) {
         return false;
     }
-    napi_value itemInfo = nullptr;
-    napi_value onRead = nullptr;
-    napi_value onStat = nullptr;
-    napi_value onCancel = nullptr;
-    if (!ExtractVirtualFileCallbacks(env, vfiValue, itemInfo, onRead, onStat, onCancel)) {
+    VirtualFileCallbacks callbacks;
+    if (!ExtractVirtualFileCallbacks(env, vfiValue, callbacks)) {
         return false;
     }
 
     std::shared_ptr<PasteDataEntry> entry;
     sptr<NapiFuseGetter> provider;
-    if (!BuildVirtualFileEntry(env, itemInfo, onRead, onStat, onCancel, mimeType, entry, provider)) {
+    if (!BuildVirtualFileEntry(env, callbacks, mimeType, entry, provider)) {
         return false;
     }
-    record->AddEntry("general.virtual-file", entry);
+    record->AddEntry(VIRTUAL_FILE_UTD, entry);
     record->SetFuseGetter(provider);
+    return true;
+}
+
+bool AddVirtualFileRecord(napi_env env, std::shared_ptr<PasteData> pasteData,
+    const std::string &mimeType, napi_value vfiValue)
+{
+    if (pasteData == nullptr) {
+        return false;
+    }
+    std::shared_ptr<PasteDataRecord> record;
+    if (!MakeVirtualFileRecord(env, mimeType, vfiValue, record)) {
+        return false;
+    }
+    pasteData->AddRecord(record);
     return true;
 }
 

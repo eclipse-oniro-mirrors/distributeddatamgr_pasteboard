@@ -17,6 +17,7 @@
 #define PASTEBOARD_FUSE_MANAGER_H
 
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -84,8 +85,12 @@ private:
     };
     int32_t MountFuse(int32_t userId, const std::string &path, int32_t &fuseFd);
     int32_t UMountFuse(int32_t userId, const std::string &path);
-    void StartSessionLoop(int32_t userId);
+    int32_t StartSessionLoop(int32_t userId);
     void StopSessionLoop(int32_t userId);
+    void StopSessionLoopLocked(int32_t userId);
+    int32_t StartFuseSessionLocked(int32_t userId);
+    void MarkSessionDead(int32_t userId);
+    void MarkInitDone(int32_t userId);
     void LoopMain(int32_t userId);
     int32_t RegisterPasteCallerLocked(int32_t userId, pid_t pid, uid_t callingUid);
     void RemoveCallerAuthorizationLocked(int32_t userId, std::map<pid_t, uid_t> &pidMap, pid_t pid);
@@ -182,6 +187,7 @@ private:
         struct fuse_session *session = nullptr;
         std::thread loopThread;
         std::atomic<bool> running{ false };
+        std::atomic<bool> initDone{ false };
         std::string mountPath;
         int32_t fuseFd = -1;
         int32_t wakeFd = -1;
@@ -192,6 +198,7 @@ private:
     };
 
     static constexpr int32_t MAX_THREADS = 5;
+    static constexpr int32_t FUSE_INIT_TIMEOUT_SECONDS = 3;
     static constexpr uint32_t FUSE_POLL_FD_COUNT = 2;
     static constexpr uint64_t DECIMAL_BASE = 10;
     static constexpr int32_t MAX_READ_RETRIES = 2;
@@ -216,6 +223,8 @@ private:
     static constexpr int32_t PATH_FILE = 3;
 
     std::mutex mutex_;
+    std::mutex mountMutex_;
+    std::condition_variable initCondition_;
     std::map<int32_t, FuseSession> fuseSessions_;
     // pid -> uid of each registered paste caller; the uid authorization is dropped only
     // when the last pid of that uid exits.

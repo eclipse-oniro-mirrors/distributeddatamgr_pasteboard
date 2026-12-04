@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 #include "pasteboard_client.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_js_err.h"
+#include "pasteboard_taihe_virtual_file.h"
 #include "taihe/runtime.hpp"
 #include "uri.h"
 
@@ -64,6 +65,13 @@ std::shared_ptr<PasteDataRecord> ArrayBufferStrategy::CreateRecord(
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create ArrayBuffer record failed");
     }
     return record;
+}
+
+void ArrayBufferStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
 }
 
 pasteboardTaihe::ValueType ArrayBufferStrategy::ConvertToValueType(
@@ -162,6 +170,13 @@ std::shared_ptr<PasteDataRecord> PixelMapStrategy::CreateRecord(
     return record;
 }
 
+void PixelMapStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
+}
+
 pasteboardTaihe::ValueType PixelMapStrategy::ConvertToValueType(
     const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry)
 {
@@ -254,6 +269,13 @@ std::shared_ptr<PasteDataRecord> WantStrategy::CreateRecord(
     return record;
 }
 
+void WantStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
+}
+
 pasteboardTaihe::ValueType WantStrategy::ConvertToValueType(
     const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry)
 {
@@ -328,6 +350,13 @@ std::shared_ptr<PasteDataRecord> HtmlStrategy::CreateRecord(
     return record;
 }
 
+void HtmlStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
+}
+
 pasteboardTaihe::ValueType HtmlStrategy::ConvertToValueType(
     const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry)
 {
@@ -391,6 +420,13 @@ std::shared_ptr<PasteDataRecord> TextStrategy::CreateRecord(
     return record;
 }
 
+void TextStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
+}
+
 pasteboardTaihe::ValueType TextStrategy::ConvertToValueType(
     const std::string &mimeType, std::shared_ptr<PasteDataEntry> entry)
 {
@@ -416,9 +452,42 @@ EntryValue TextStrategy::ConvertFromValueType(const std::string &mimeType, const
     return text;
 }
 
+static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecord(const std::string &mimeType,
+    const std::shared_ptr<PasteDataEntry> &entry, const OHOS::sptr<IPasteboardFuseGetter> &fuseGetter)
+{
+    PasteDataRecord::Builder builder(mimeType);
+    auto record = builder.Build();
+    if (record == nullptr) {
+        return nullptr;
+    }
+    record->AddEntry(VIRTUAL_FILE_UTD, entry);
+    record->SetFuseGetter(fuseGetter);
+    return record;
+}
+
+static std::shared_ptr<PasteDataRecord> MakeVirtualFileRecordFromValue(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value)
+{
+    std::shared_ptr<PasteDataEntry> vfEntry;
+    OHOS::sptr<IPasteboardFuseGetter> vfGetter;
+    if (!BuildVirtualFileEntry(mimeType, value.get_virtualFile_ref(), vfEntry, vfGetter)) {
+        return nullptr;
+    }
+    return MakeVirtualFileRecord(mimeType, vfEntry, vfGetter);
+}
+
 void UriStrategy::AddRecord(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> pasteData)
 {
+    if (value.holds_virtualFile()) {
+        auto record = MakeVirtualFileRecordFromValue(mimeType, value);
+        if (record == nullptr) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create virtual file record failed");
+            return;
+        }
+        pasteData->AddRecord(record);
+        return;
+    }
     if (!value.holds_string()) {
         return;
     }
@@ -429,6 +498,18 @@ void UriStrategy::AddRecord(
 void UriStrategy::CreateData(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteData> &pasteData)
 {
+    if (value.holds_virtualFile()) {
+        auto record = MakeVirtualFileRecordFromValue(mimeType, value);
+        if (record == nullptr) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create virtual file record failed");
+            pasteData = nullptr;
+            return;
+        }
+        auto vfPasteData = std::make_shared<PasteData>();
+        vfPasteData->AddRecord(record);
+        pasteData = vfPasteData;
+        return;
+    }
     if (!value.holds_string()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "uri not find");
         pasteData = nullptr;
@@ -441,6 +522,9 @@ void UriStrategy::CreateData(
 std::shared_ptr<PasteDataRecord> UriStrategy::CreateRecord(
     const std::string &mimeType, const pasteboardTaihe::ValueType &value)
 {
+    if (value.holds_virtualFile()) {
+        return MakeVirtualFileRecordFromValue(mimeType, value);
+    }
     if (!value.holds_string()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "uri not find");
         return nullptr;
@@ -451,6 +535,22 @@ std::shared_ptr<PasteDataRecord> UriStrategy::CreateRecord(
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create Uri record failed");
     }
     return record;
+}
+
+void UriStrategy::AddEntry(
+    const std::string &mimeType, const pasteboardTaihe::ValueType &value, std::shared_ptr<PasteDataRecord> record)
+{
+    if (value.holds_virtualFile()) {
+        std::shared_ptr<PasteDataEntry> vfEntry;
+        OHOS::sptr<IPasteboardFuseGetter> vfGetter;
+        if (BuildVirtualFileEntry(mimeType, value.get_virtualFile_ref(), vfEntry, vfGetter)) {
+            record->AddEntry(VIRTUAL_FILE_UTD, vfEntry);
+            record->SetFuseGetter(vfGetter);
+        }
+        return;
+    }
+    auto utdType = CommonUtils::Convert2UtdId(OHOS::UDMF::UD_BUTT, mimeType);
+    record->AddEntry(utdType, std::make_shared<PasteDataEntry>(utdType, ConvertFromValueType(mimeType, value)));
 }
 
 pasteboardTaihe::ValueType UriStrategy::ConvertToValueType(
@@ -479,15 +579,9 @@ EntryValue UriStrategy::ConvertFromValueType(const std::string &mimeType, const 
     return uriStr;
 }
 
-std::unique_ptr<ValueTypeStrategy> StrategyFactory::CreateStrategyForRecord(
+static std::unique_ptr<ValueTypeStrategy> CreateRecordStrategyByMime(
     const pasteboardTaihe::ValueType &value, const std::string &mimeType)
 {
-    if (mimeType == "") {
-        return nullptr;
-    }
-    if (value.holds_arrayBuffer()) {
-        return std::make_unique<ArrayBufferStrategy>();
-    }
     if (mimeType == MIMETYPE_PIXELMAP) {
         return std::make_unique<PixelMapStrategy>();
     }
@@ -507,6 +601,21 @@ std::unique_ptr<ValueTypeStrategy> StrategyFactory::CreateStrategyForRecord(
         return std::make_unique<UriStrategy>();
     }
     return nullptr;
+}
+
+std::unique_ptr<ValueTypeStrategy> StrategyFactory::CreateStrategyForRecord(
+    const pasteboardTaihe::ValueType &value, const std::string &mimeType)
+{
+    if (mimeType == "") {
+        return nullptr;
+    }
+    if (value.holds_virtualFile() && mimeType == MIMETYPE_TEXT_URI) {
+        return std::make_unique<UriStrategy>();
+    }
+    if (value.holds_arrayBuffer()) {
+        return std::make_unique<ArrayBufferStrategy>();
+    }
+    return CreateRecordStrategyByMime(value, mimeType);
 }
 
 std::unique_ptr<ValueTypeStrategy> StrategyFactory::CreateStrategyForData(const std::string &mimeType)

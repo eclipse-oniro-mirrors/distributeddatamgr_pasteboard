@@ -48,6 +48,8 @@ bool GetNativeValue(napi_env env, const std::string &type, napi_value valueNapi,
 bool IsVirtualFileInfo(napi_env env, napi_value value);
 bool AddVirtualFileEntry(napi_env env, std::shared_ptr<MiscServices::PasteDataRecord> record,
     const std::string &mimeType, napi_value vfiValue);
+bool AddVirtualFileRecord(napi_env env, std::shared_ptr<MiscServices::PasteData> pasteData,
+    const std::string &mimeType, napi_value vfiValue);
 } // namespace MiscServicesNapi
 } // namespace OHOS
 #endif
