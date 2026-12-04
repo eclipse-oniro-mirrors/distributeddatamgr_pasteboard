@@ -456,6 +456,33 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_File_001, TestSize.Level1)
 }
 
 /**
+ * @tc.name: StatHandler_MultiRootSameRecord_001
+ * @tc.desc: should resolve every root node sharing a recordId instead of only the first one,
+ *           and skip roots belonging to other records
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, StatHandler_MultiRootSameRecord_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    std::vector<FuseNode> infos = {
+        {"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}},
+        {"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}},
+        {"file_c", "c.txt", 0, 300, 0, TEST_RECORD_ID + 1, {}}
+    };
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, infos, TEST_PID);
+    struct stat stbuf = {};
+    std::string base = "/" + std::to_string(TEST_DATA_ID) + "/" + std::to_string(TEST_RECORD_ID);
+    // The second sibling root must still be reachable: FindNodeByPath has to keep scanning
+    // roots that share the recordId instead of giving up after the first mismatch.
+    EXPECT_EQ(PasteboardFuseManager::StatHandler((base + "/a.txt").c_str(), &stbuf, nullptr), 0);
+    EXPECT_EQ(stbuf.st_size, 100);
+    EXPECT_EQ(PasteboardFuseManager::StatHandler((base + "/b.txt").c_str(), &stbuf, nullptr), 0);
+    EXPECT_EQ(stbuf.st_size, 200);
+    // Roots of other records stay invisible under this record directory.
+    EXPECT_EQ(PasteboardFuseManager::StatHandler((base + "/c.txt").c_str(), &stbuf, nullptr), -ENOENT);
+}
+
+/**
  * @tc.name: StatHandler_Dir_001
  * @tc.desc: should return 0 and set S_IFDIR mode when stat a directory (AC-04.3)
  * @tc.type: FUNC
@@ -795,7 +822,7 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_ToctouSafety_001, TestSize.Level
 
 /**
  * @tc.name: MultiUser_Isolation_001
- * @tc.desc: should deny cross-user pid authorization and cross-user file access via another session's context
+ * @tc.desc: should deny cross-user uid authorization and cross-user file access via another session's context
  * @tc.type: FUNC
  */
 HWTEST_F(PasteboardFuseManagerTest, MultiUser_Isolation_001, TestSize.Level1)
@@ -806,21 +833,29 @@ HWTEST_F(PasteboardFuseManagerTest, MultiUser_Isolation_001, TestSize.Level1)
     constexpr int32_t pidB = 2222;
     constexpr uint32_t dataIdA = 1;
     constexpr uint32_t dataIdB = 2;
+    // Authorization is uid based since the lowlevel migration (CheckAuthorizationLocked compares
+    // the fuse ctx uid), so the paste caller uids must be registered the same way OnGetData does.
     fuse_->authorizedPastePids_[userA][pidA] = static_cast<uid_t>(pidA);
     fuse_->authorizedPastePids_[userB][pidB] = static_cast<uid_t>(pidB);
+    fuse_->authorizedPasteUids_[userA].insert(static_cast<uid_t>(pidA));
+    fuse_->authorizedPasteUids_[userB].insert(static_cast<uid_t>(pidB));
     std::vector<FuseNode> infosA = {{"file_a", "a.txt", 0, 100, 0, TEST_RECORD_ID, {}}};
     std::vector<FuseNode> infosB = {{"file_b", "b.txt", 0, 200, 0, TEST_RECORD_ID, {}}};
     fuse_->SetProvider(userA, nullptr, dataIdA, infosA, pidA);
     fuse_->SetProvider(userB, nullptr, dataIdB, infosB, pidB);
     PasteboardFuseManager::SessionContext ctxA{ fuse_, userA };
+    // userB's uid is not registered for userA's session, so the request must be denied.
     fuseMock_->mockContext_.pid = pidB;
+    fuseMock_->mockContext_.uid = static_cast<uid_t>(pidB);
     fuseMock_->mockContext_.private_data = &ctxA;
     EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(&fuseMock_->mockContext_));
     struct stat stbuf;
     std::string pathA = "/" + std::to_string(dataIdA) + "/" + std::to_string(TEST_RECORD_ID) + "/a.txt";
     int ret = PasteboardFuseManager::StatHandler(pathA.c_str(), &stbuf, nullptr);
     EXPECT_EQ(ret, -EACCES);
+    // userA's uid passes authorization, but userB's data stays invisible in userA's session.
     fuseMock_->mockContext_.pid = pidA;
+    fuseMock_->mockContext_.uid = static_cast<uid_t>(pidA);
     std::string pathB = "/" + std::to_string(dataIdB) + "/" + std::to_string(TEST_RECORD_ID) + "/b.txt";
     ret = PasteboardFuseManager::StatHandler(pathB.c_str(), &stbuf, nullptr);
     EXPECT_EQ(ret, -ENOENT);
@@ -2615,7 +2650,9 @@ HWTEST_F(PasteboardFuseManagerTest, GetAttrHandler_ErrorPaths_001, TestSize.Leve
     reqCtx_.pid = TEST_PID;
     reqCtx_.uid = static_cast<uid_t>(TEST_PID);
     fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(TEST_PID));
-    EXPECT_CALL(*fuseMock_, fuse_reply_err(_, ENOENT)).Times(3);
+    // Four ENOENT replies: missing session context, no session entry, unknown inode,
+    // and a path the stat rejects as missing.
+    EXPECT_CALL(*fuseMock_, fuse_reply_err(_, ENOENT)).Times(4);
     // missing session context.
     PasteboardFuseManager::GetAttrHandler(reqNullUd, 1, nullptr);
     // no session entry.

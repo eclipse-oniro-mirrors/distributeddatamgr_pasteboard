@@ -580,7 +580,8 @@ const FuseNode *PasteboardFuseManager::FindNodeByPath(int32_t userId, uint32_t r
             filePath[root.name.size()] == '/') {
             return root.FindByPath(filePath.substr(root.name.size() + 1));
         }
-        return nullptr;
+        // One record can own several root nodes; keep scanning the siblings that share recordId.
+        continue;
     }
     return nullptr;
 }
