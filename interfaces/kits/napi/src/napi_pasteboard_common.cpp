@@ -366,15 +366,18 @@ bool UnifiedContextSetErr(const std::shared_ptr<GetUnifiedContextInfo> context, 
 static napi_status ConvertCustomEntryValue(napi_env env, napi_value *result, const std::string &mimeType,
     std::shared_ptr<PasteDataEntry> value)
 {
-    std::vector<uint8_t> dataArray;
     std::shared_ptr<MineCustomData> customData = value->ConvertToCustomData();
-    if (customData != nullptr) {
-        auto itemData = customData->GetItemData();
-        auto item = itemData.find(mimeType);
-        if (item != itemData.end()) {
-            dataArray = item->second;
-        }
+    if (customData == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "customData is null, type=%{public}s", mimeType.c_str());
+        return napi_generic_failure;
     }
+    auto itemData = customData->GetItemData();
+    auto item = itemData.find(mimeType);
+    if (item == itemData.end()) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "customData miss, type=%{public}s", mimeType.c_str());
+        return napi_generic_failure;
+    }
+    std::vector<uint8_t> dataArray = item->second;
     void *data = nullptr;
     size_t len = dataArray.size();
     PASTEBOARD_CALL_BASE(napi_create_arraybuffer(env, len, &data, result), napi_generic_failure);
