@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -57,6 +58,11 @@ public:
     int32_t OnRead(uint32_t recordId, const std::string &id, int64_t offset, int32_t length,
         std::vector<uint8_t> &data) override
     {
+        readCalls_.emplace_back(offset, length);
+        ++readCallCount_;
+        if (onReadHook_ != nullptr) {
+            return onReadHook_(offset, length, data);
+        }
         lastLength_ = length;
         if (readFailRemaining_ > 0) {
             --readFailRemaining_;
@@ -91,6 +97,12 @@ public:
     int32_t readFailRemaining_ = 0;
     int32_t statFailRemaining_ = 0;
     int32_t lastLength_ = 0;
+    // Scripted-read hook: when set, OnRead dispatches to it (return value is the
+    // provider return code; the hook fills data). Takes precedence over the knobs.
+    std::function<int32_t(int64_t offset, int32_t length, std::vector<uint8_t> &data)> onReadHook_;
+    // Every OnRead call as (offset, length), for fill-up loop assertions.
+    std::vector<std::pair<int64_t, int32_t>> readCalls_;
+    int32_t readCallCount_ = 0;
 };
 
 // Callback signature matches fuse_fill_dir_t; parameter names follow libfuse conventions.
@@ -625,7 +637,7 @@ HWTEST_F(PasteboardFuseManagerTest, ReadHandler_Success_001, TestSize.Level1)
     getter->readRet_ = 0;
     fuse_->providers_[TEST_USER_ID] = getter;
     int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0};
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 3};
     struct fuse_file_info fi{};
     fi.fh = static_cast<uint64_t>(fd);
     char buf[1024] = {0};
@@ -634,6 +646,236 @@ HWTEST_F(PasteboardFuseManagerTest, ReadHandler_Success_001, TestSize.Level1)
     EXPECT_EQ(buf[0], 10);
     EXPECT_EQ(buf[1], 20);
     EXPECT_EQ(buf[2], 30);
+}
+
+/**
+ * @tc.name: ReadHandler_EofBoundary_001
+ * @tc.desc: should return 0 without invoking provider when offset reaches known file size
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_EofBoundary_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 5};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 5, &fi);
+    EXPECT_EQ(ret, 0);
+    EXPECT_EQ(getter->readCallCount_, 0);
+}
+
+/**
+ * @tc.name: ReadHandler_ClampToFileSize_001
+ * @tc.desc: should clamp requested length to fileSize - offset so provider never reads past EOF
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_ClampToFileSize_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        data.assign(static_cast<size_t>(length), 0xAB);
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 5};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
+    EXPECT_EQ(ret, 5);
+    ASSERT_EQ(getter->readCalls_.size(), 1u);
+    EXPECT_EQ(getter->readCalls_[0].first, 0);
+    EXPECT_EQ(getter->readCalls_[0].second, 5);
+    EXPECT_EQ(static_cast<unsigned char>(buf[0]), 0xAB);
+}
+
+/**
+ * @tc.name: ReadHandler_ShortReadAccumulates_001
+ * @tc.desc: should keep requesting the remaining bytes until the expected size is filled
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_ShortReadAccumulates_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        if (offset == 0) {
+            data = {1, 2, 3, 4};
+        } else {
+            data = {5, 6, 7, 8, 9, 10};
+        }
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 10};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, 10);
+    ASSERT_EQ(getter->readCalls_.size(), 2u);
+    EXPECT_EQ(getter->readCalls_[0].first, 0);
+    EXPECT_EQ(getter->readCalls_[0].second, 10);
+    EXPECT_EQ(getter->readCalls_[1].first, 4);
+    EXPECT_EQ(getter->readCalls_[1].second, 6);
+    for (int i = 0; i < 10; i++) {
+        EXPECT_EQ(buf[i], i + 1);
+    }
+}
+
+/**
+ * @tc.name: ReadHandler_EmptyReadKnownSize_Eio_001
+ * @tc.desc: should return -EIO when provider reports success with no data while size is known
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_EmptyReadKnownSize_Eio_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 10};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, -EIO);
+}
+
+/**
+ * @tc.name: ReadHandler_EmptyReadUnknownSize_Eof_001
+ * @tc.desc: should treat a successful empty read as provider EOF when file size is unknown
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_EmptyReadUnknownSize_Eof_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, -1};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, 0);
+}
+
+/**
+ * @tc.name: ReadHandler_PartialThenEmptyUnknownSize_Eof_001
+ * @tc.desc: should return accumulated bytes when provider EOFs after a partial read with unknown size
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_PartialThenEmptyUnknownSize_Eof_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        if (offset == 0) {
+            data = {1, 2, 3, 4};
+            return 0;
+        }
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, -1};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, 4);
+    ASSERT_EQ(getter->readCalls_.size(), 2u);
+}
+
+/**
+ * @tc.name: ReadHandler_OverRead_Eio_001
+ * @tc.desc: should return -EIO when provider returns more bytes than requested
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_OverRead_Eio_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        data.assign(static_cast<size_t>(length) + 1, 0xCD);
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 10};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, -EIO);
+}
+
+/**
+ * @tc.name: ReadHandler_DripFeed_Deadline_001
+ * @tc.desc: should abort with -EIO when the fill-up loop exceeds the read deadline
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_DripFeed_Deadline_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        data = {0x01};
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    fuse_->readDeadline_ = std::chrono::milliseconds(50);
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, -1};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
+    EXPECT_EQ(ret, -EIO);
+}
+
+/**
+ * @tc.name: ReadHandler_TransientRetryThenFill_001
+ * @tc.desc: should retry a transient provider error and then fill the expected size
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_TransientRetryThenFill_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    getter->onReadHook_ = [&calls = getter->readCallCount_](int64_t offset, int32_t length,
+        std::vector<uint8_t> &data) -> int32_t {
+        if (calls <= 1) {
+            return -1;
+        }
+        data.assign(static_cast<size_t>(length), 0xEF);
+        return 0;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 10};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, 10);
+    EXPECT_EQ(getter->readCallCount_, 2);
+    EXPECT_EQ(static_cast<unsigned char>(buf[0]), 0xEF);
 }
 
 // ===== ReleaseHandler Tests (AC-04.6) =====

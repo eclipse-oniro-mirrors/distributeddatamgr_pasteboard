@@ -38,6 +38,26 @@
 #include "pasteboard_error.h"
 namespace OHOS {
 namespace MiscServices {
+namespace {
+// RAII guard so every fill-up exit path releases the read slot exactly once.
+template <std::ptrdiff_t N>
+class ReadSemaphoreGuard {
+public:
+    explicit ReadSemaphoreGuard(std::counting_semaphore<N> &sem) : sem_(sem)
+    {
+        sem_.acquire();
+    }
+    ~ReadSemaphoreGuard()
+    {
+        sem_.release();
+    }
+    ReadSemaphoreGuard(const ReadSemaphoreGuard &) = delete;
+    ReadSemaphoreGuard &operator=(const ReadSemaphoreGuard &) = delete;
+
+private:
+    std::counting_semaphore<N> &sem_;
+};
+} // namespace
 
 int32_t PasteboardFuseManager::MountFuse(int32_t userId, const std::string &path, int32_t &fuseFd)
 {
@@ -833,7 +853,7 @@ int PasteboardFuseManager::OpenLocked(const HandlerContext &ctx, const std::stri
         return -ENOENT;
     }
     int32_t fd = self->nextFd_++;
-    self->fdMap_[fd] = { ctx.pid, ctx.userId, fileInfo->fileId, fileInfo->recordId, 0 };
+    self->fdMap_[fd] = { ctx.pid, ctx.userId, fileInfo->fileId, fileInfo->recordId, 0, fileInfo->fileSize };
     fi->fh = static_cast<uint64_t>(fd);
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "OpenLocked path:%{public}s, fd:%{public}d", path.c_str(), fd);
     return 0;
@@ -851,42 +871,84 @@ int PasteboardFuseManager::OpenByPath(const HandlerContext &ctx, const std::stri
 
 int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
     const sptr<IPasteboardFuseGetter> &provider, const std::string &fileId, uint32_t recordId,
-    const std::string &path, off_t offset, size_t size, char *buf)
+    const std::string &path, off_t offset, size_t size, char *buf, int64_t fileSize)
 {
-    int32_t readLen = static_cast<int32_t>(std::min(size, static_cast<size_t>(MAX_READ_SIZE)));
-    self->readSemaphore_.acquire();
-    std::vector<uint8_t> data;
-    int32_t ret = -1;
-    for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
-        if (attempt > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
-        }
-        data.clear();
-        ret = provider->OnRead(recordId, fileId, offset, readLen, data);
-        if (ret == 0) {
-            break;
-        }
-        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
-            "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ret,
-            static_cast<long>(offset));
+    // True EOF: the only place a short/zero reply is legal. The provider is not invoked.
+    if (fileSize >= 0 && static_cast<int64_t>(offset) >= fileSize) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE,
+            "ReadByPath path:%{public}s, offset:%{public}ld, EOF", path.c_str(), static_cast<long>(offset));
+        return 0;
     }
-    self->readSemaphore_.release();
-    if (ret != 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "OnRead failed after %{public}d attempts, ret:%{public}d", MAX_READ_RETRIES + 1, ret);
-        return -EIO;
+    // Never ask the provider for bytes past the known file end (UDMF-style clamping).
+    size_t expected = size;
+    if (fileSize >= 0) {
+        uint64_t available = static_cast<uint64_t>(fileSize) - static_cast<uint64_t>(offset);
+        expected = std::min<size_t>(expected, static_cast<size_t>(available));
     }
-    size_t copyLen = std::min(data.size(), size);
-    if (copyLen > 0) {
-        if (memcpy_s(buf, size, data.data(), copyLen) != EOK) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "memcpy_s failed");
+    expected = std::min<size_t>(expected, static_cast<size_t>(MAX_READ_SIZE));
+    if (expected == 0) {
+        return 0;
+    }
+    ReadSemaphoreGuard<SEMAPHORE_MAX_COUNT> guard(self->readSemaphore_);
+    auto deadline = std::chrono::steady_clock::now() + self->readDeadline_;
+    std::vector<uint8_t> accumulated;
+    accumulated.reserve(expected);
+    size_t done = 0;
+    while (done < expected) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead fill-up deadline exceeded, path:%{public}s, expected:%{public}zu, done:%{public}zu",
+                path.c_str(), expected, done);
             return -EIO;
         }
+        int32_t remaining = static_cast<int32_t>(expected - done);
+        int32_t ipcRet = -1;
+        std::vector<uint8_t> part;
+        for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
+            if (attempt > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
+            }
+            part.clear();
+            ipcRet = provider->OnRead(recordId, fileId, offset + static_cast<off_t>(done), remaining, part);
+            if (ipcRet == 0) {
+                break;
+            }
+            PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ipcRet,
+                static_cast<long>(offset) + static_cast<long>(done));
+        }
+        if (ipcRet != 0) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead failed after %{public}d attempts, ret:%{public}d", MAX_READ_RETRIES + 1, ipcRet);
+            return -EIO;
+        }
+        if (part.size() > static_cast<size_t>(remaining)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead returned more bytes than requested, path:%{public}s, expected:%{public}d, got:%{public}zu",
+                path.c_str(), remaining, part.size());
+            return -EIO;
+        }
+        if (part.empty()) {
+            if (fileSize < 0) {
+                // Unknown size: the provider reporting end-of-data ends the fill-up.
+                break;
+            }
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead returned empty data while size is known, path:%{public}s, offset:%{public}ld",
+                path.c_str(), static_cast<long>(offset) + static_cast<long>(done));
+            return -EIO;
+        }
+        accumulated.insert(accumulated.end(), part.begin(), part.end());
+        done += part.size();
+    }
+    if (done > 0 && memcpy_s(buf, size, accumulated.data(), done) != EOK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "memcpy_s failed");
+        return -EIO;
     }
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE,
         "ReadByPath path:%{public}s, offset:%{public}ld, size:%{public}zu, read:%{public}zu",
-        path.c_str(), static_cast<long>(offset), size, copyLen);
-    return static_cast<int>(copyLen);
+        path.c_str(), static_cast<long>(offset), size, done);
+    return static_cast<int>(done);
 }
 
 int PasteboardFuseManager::ReadByPath(const HandlerContext &ctx, const std::string &path, char *buf,
@@ -927,7 +989,8 @@ int PasteboardFuseManager::ReadByPath(const HandlerContext &ctx, const std::stri
     if (size == 0) {
         return 0;
     }
-    return InvokeOnReadWithRetry(self, provider, fdEntry.fileId, fdEntry.recordId, path, offset, size, buf);
+    return InvokeOnReadWithRetry(self, provider, fdEntry.fileId, fdEntry.recordId, path, offset, size, buf,
+        fdEntry.fileSize);
 }
 
 int PasteboardFuseManager::ReleaseByPath(const HandlerContext &ctx, const std::string &path,
