@@ -918,6 +918,19 @@ static bool BuildVirtualFileEntry(napi_env env, const VirtualFileCallbacks &call
     if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
         return false;
     }
+    // Only the duplicate checks are wired here: the other VirtualTreeError kinds
+    // are already enforced (or deliberately left silent) by ParseVirtualItem.
+    auto treeError = ValidateVirtualFileTree(rootEntry);
+    if (treeError == VirtualTreeError::FILE_ID_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileId is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileId is duplicated");
+        return false;
+    }
+    if (treeError == VirtualTreeError::FILE_NAME_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileName is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileName is duplicated");
+        return false;
+    }
     // size is optional when onStat is provided (returned at runtime through the callback).
     napi_valuetype onStatType = napi_undefined;
     napi_typeof(env, callbacks.onStat, &onStatType);
@@ -985,6 +998,17 @@ static napi_value CreateVirtualFileData(napi_env env, const std::string &mimeTyp
     FuseNode rootEntry;
     uint32_t itemCount = 0;
     if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
+        return nullptr;
+    }
+    auto treeError = ValidateVirtualFileTree(rootEntry);
+    if (treeError == VirtualTreeError::FILE_ID_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileId is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileId is duplicated");
+        return nullptr;
+    }
+    if (treeError == VirtualTreeError::FILE_NAME_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileName is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileName is duplicated");
         return nullptr;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).
