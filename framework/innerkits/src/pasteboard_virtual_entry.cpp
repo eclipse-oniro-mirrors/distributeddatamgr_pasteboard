@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <type_traits>
 
 #include "securec.h"
@@ -141,7 +142,11 @@ bool DeserializeNode(const std::vector<uint8_t> &buf, size_t &offset,
 // and count >= MAX_VIRTUAL_FILE_COUNT are rejected at node entry (the root enters
 // at depth 0 and is node 1); the name is checked on every node, the id on file
 // nodes only; a file node may keep size = -1 (unknown until onStat runs).
-VirtualTreeError ValidateNodeTree(const FuseNode &node, uint32_t depth, uint32_t &count)
+// File ids must be unique across the whole tree (content callbacks carry id
+// only); names must be unique among the children of one directory (FUSE
+// resolves names per level). First error in DFS order wins.
+VirtualTreeError ValidateNodeTree(const FuseNode &node, uint32_t depth, uint32_t &count,
+    std::set<std::string> &fileIds)
 {
     if (depth > MAX_VIRTUAL_FILE_DEPTH) {
         return VirtualTreeError::DEPTH;
@@ -153,11 +158,20 @@ VirtualTreeError ValidateNodeTree(const FuseNode &node, uint32_t depth, uint32_t
     if (!IsValidFileName(node.name)) {
         return VirtualTreeError::FILE_NAME;
     }
-    if (node.IsFile() && !IsValidFileId(node.id)) {
-        return VirtualTreeError::FILE_ID;
+    if (node.IsFile()) {
+        if (!IsValidFileId(node.id)) {
+            return VirtualTreeError::FILE_ID;
+        }
+        if (!fileIds.insert(node.id).second) {
+            return VirtualTreeError::FILE_ID_DUP;
+        }
     }
+    std::set<std::string> childNames;
     for (const auto &child : node.children) {
-        auto error = ValidateNodeTree(child, depth + 1, count);
+        if (!childNames.insert(child.name).second) {
+            return VirtualTreeError::FILE_NAME_DUP;
+        }
+        auto error = ValidateNodeTree(child, depth + 1, count, fileIds);
         if (error != VirtualTreeError::NONE) {
             return error;
         }
@@ -170,7 +184,8 @@ VirtualTreeError ValidateNodeTree(const FuseNode &node, uint32_t depth, uint32_t
 VirtualTreeError ValidateVirtualFileTree(const FuseNode &root)
 {
     uint32_t count = 0;
-    return ValidateNodeTree(root, 0, count);
+    std::set<std::string> fileIds;
+    return ValidateNodeTree(root, 0, count, fileIds);
 }
 
 std::vector<uint8_t> SerializeTree(const FuseNode &root)
