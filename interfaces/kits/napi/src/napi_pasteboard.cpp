@@ -782,6 +782,8 @@ static bool ParseVirtualDirectory(napi_env env, napi_value obj, FuseNode &entry,
     uint32_t length = 0;
     napi_get_array_length(env, subItems, &length);
     if (length > MAX_VIRTUAL_FILE_COUNT - itemCount) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file count exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file count exceeds limit");
         return false;
     }
     entry.children.reserve(length);
@@ -800,7 +802,14 @@ static bool ParseVirtualDirectory(napi_env env, napi_value obj, FuseNode &entry,
 static bool ParseVirtualItem(napi_env env, napi_value obj, FuseNode &entry,
     uint32_t depth, uint32_t &itemCount)
 {
-    if (depth > MAX_VIRTUAL_FILE_DEPTH || itemCount >= MAX_VIRTUAL_FILE_COUNT) {
+    if (depth > MAX_VIRTUAL_FILE_DEPTH) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file tree depth exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file tree depth exceeds limit");
+        return false;
+    }
+    if (itemCount >= MAX_VIRTUAL_FILE_COUNT) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file count exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file count exceeds limit");
         return false;
     }
     ++itemCount;
