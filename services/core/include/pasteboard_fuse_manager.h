@@ -98,6 +98,9 @@ private:
     void CleanupCopyAppLocked(int32_t userId);
     bool CleanupPasteAppLocked(pid_t pid, int32_t userId);
     void CleanupLocked(int32_t userId);
+    // Best-effort, called outside mutex_ (OnCancel is a synchronous IPC).
+    static void NotifyProviderCancel(const sptr<IPasteboardFuseGetter> &provider,
+        const std::vector<FuseNode> &rootNodes);
     bool CheckAuthorizationLocked(int32_t userId, uid_t callerUid);
     std::shared_ptr<FileInfo> GetFileInfoLocked(int32_t userId, uint32_t dataId,
         uint32_t recordId, const std::string &fileName);

@@ -57,6 +57,27 @@ public:
 private:
     std::counting_semaphore<N> &sem_;
 };
+
+// Groups file-node ids by record id (recursive pre-order over the registered
+// trees; depth is bounded by MAX_VIRTUAL_FILE_DEPTH).
+void CollectFileIdsByRecord(const FuseNode &node, std::map<uint32_t, std::vector<std::string>> &grouped)
+{
+    if (node.IsFile()) {
+        grouped[node.recordId].push_back(node.id);
+        return;
+    }
+    for (const auto &child : node.children) {
+        CollectFileIdsByRecord(child, grouped);
+    }
+}
+
+void CollectFileIdsByRecord(const std::vector<FuseNode> &rootNodes,
+    std::map<uint32_t, std::vector<std::string>> &grouped)
+{
+    for (const auto &root : rootNodes) {
+        CollectFileIdsByRecord(root, grouped);
+    }
+}
 } // namespace
 
 int32_t PasteboardFuseManager::MountFuse(int32_t userId, const std::string &path, int32_t &fuseFd)
@@ -453,6 +474,9 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnAppExit pid:%{public}d, userId:%{public}d", pid, userId);
     bool needStop = false;
+    bool notifyCancel = false;
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto providerIt = providers_.find(userId);
@@ -460,14 +484,25 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
         bool isCopyApp = providerIt != providers_.end() && providerIt->second != nullptr &&
             providerPidIt != providerPids_.end() && providerPidIt->second == pid;
         if (isCopyApp) {
+            provider = providerIt->second;
+            auto nodesIt = rootNodes_.find(userId);
+            if (nodesIt != rootNodes_.end()) {
+                rootNodes = nodesIt->second;
+            }
             CleanupCopyAppLocked(userId);
             needStop = true;
+            notifyCancel = true;
         } else {
             needStop = CleanupPasteAppLocked(pid, userId);
         }
     }
     if (needStop) {
         StopSessionLoop(userId);
+    }
+    if (notifyCancel) {
+        // Called outside mutex_: OnCancel is a synchronous IPC. The provider process
+        // may be exiting concurrently; the call is best-effort by design.
+        NotifyProviderCancel(provider, rootNodes);
     }
     return 0;
 }
@@ -530,21 +565,66 @@ bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
 void PasteboardFuseManager::OnAged(int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnAged userId:%{public}d", userId);
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto providerIt = providers_.find(userId);
+        if (providerIt != providers_.end()) {
+            provider = providerIt->second;
+        }
+        auto nodesIt = rootNodes_.find(userId);
+        if (nodesIt != rootNodes_.end()) {
+            rootNodes = nodesIt->second;
+        }
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
+    // Called outside mutex_: OnCancel is a synchronous IPC.
+    NotifyProviderCancel(provider, rootNodes);
+}
+
+void PasteboardFuseManager::NotifyProviderCancel(const sptr<IPasteboardFuseGetter> &provider,
+    const std::vector<FuseNode> &rootNodes)
+{
+    if (provider == nullptr) {
+        return;
+    }
+    std::map<uint32_t, std::vector<std::string>> grouped;
+    CollectFileIdsByRecord(rootNodes, grouped);
+    for (const auto &[recordId, ids] : grouped) {
+        if (ids.empty()) {
+            continue;
+        }
+        // Best-effort by design (aligned with the UDMF fuse controller's ProviderCancel):
+        // the provider has its own timeout and rejects late completions on its own.
+        int32_t ret = provider->OnCancel(recordId, ids);
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+            "NotifyProviderCancel recordId:%{public}u, fileCount:%{public}zu, ret:%{public}d", recordId,
+            ids.size(), ret);
+    }
 }
 
 void PasteboardFuseManager::OnRemoveData(int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnRemoveData userId:%{public}d", userId);
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto providerIt = providers_.find(userId);
+        if (providerIt != providers_.end()) {
+            provider = providerIt->second;
+        }
+        auto nodesIt = rootNodes_.find(userId);
+        if (nodesIt != rootNodes_.end()) {
+            rootNodes = nodesIt->second;
+        }
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
+    // Called outside mutex_: OnCancel is a synchronous IPC.
+    NotifyProviderCancel(provider, rootNodes);
 }
 
 void PasteboardFuseManager::SetProvider(int32_t userId, const sptr<IPasteboardFuseGetter> &provider,

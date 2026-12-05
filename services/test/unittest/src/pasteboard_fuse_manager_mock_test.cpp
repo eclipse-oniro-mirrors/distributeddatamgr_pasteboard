@@ -82,6 +82,10 @@ public:
     }
     int32_t OnCancel(uint32_t recordId, const std::vector<std::string> &idList) override
     {
+        ++cancelCount_;
+        lastCancelRecordId_ = recordId;
+        lastCancelIds_ = idList;
+        cancelCalls_.emplace_back(recordId, idList);
         cancelCalled_ = true;
         return cancelRet_;
     }
@@ -103,6 +107,12 @@ public:
     // Every OnRead call as (offset, length), for fill-up loop assertions.
     std::vector<std::pair<int64_t, int32_t>> readCalls_;
     int32_t readCallCount_ = 0;
+    // OnCancel forensics: total calls, last call's fields, and the full call log
+    // as (recordId, idList) pairs, for notify-trigger assertions.
+    int32_t cancelCount_ = 0;
+    uint32_t lastCancelRecordId_ = 0;
+    std::vector<std::string> lastCancelIds_;
+    std::vector<std::pair<uint32_t, std::vector<std::string>>> cancelCalls_;
 };
 
 // Callback signature matches fuse_fill_dir_t; parameter names follow libfuse conventions.
@@ -369,6 +379,149 @@ HWTEST_F(PasteboardFuseManagerTest, OnAged_001, TestSize.Level1)
     fuse_->OnAged(TEST_USER_ID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
     EXPECT_EQ(fuse_->rootNodes_.count(TEST_USER_ID), 0u);
+}
+
+/**
+ * @tc.name: OnRemoveData_NotifiesCancel_001
+ * @tc.desc: should notify the live provider with all file ids of the record on OnRemoveData
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+        {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+    ASSERT_EQ(getter->lastCancelIds_.size(), 2u);
+    EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
+    EXPECT_EQ(getter->lastCancelIds_[1], "file_002");
+}
+
+/**
+ * @tc.name: OnAged_NotifiesCancel_001
+ * @tc.desc: should notify the live provider with all file ids of the record on OnAged
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAged_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnAged(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+    ASSERT_EQ(getter->lastCancelIds_.size(), 1u);
+    EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
+}
+
+/**
+ * @tc.name: OnAppExit_CopyApp_NotifiesCancel_001
+ * @tc.desc: should notify the live provider when the copy app (copier pid) exits
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_CopyApp_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+}
+
+/**
+ * @tc.name: OnAppExit_PasteApp_DoesNotNotify_001
+ * @tc.desc: should not notify the provider when a paste app (non-copier) exits
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_DoesNotNotify_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID + 1] = static_cast<uid_t>(TEST_PID);
+    fuse_->OnAppExit(TEST_PID + 1, TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+}
+
+/**
+ * @tc.name: OnProviderDied_DoesNotNotify_001
+ * @tc.desc: should not attempt OnCancel when the provider is already dead
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnProviderDied_DoesNotNotify_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnProviderDied(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+    EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
+}
+
+/**
+ * @tc.name: OnRemoveData_CancelGrouping_001
+ * @tc.desc: should call OnCancel once per record with that record's file ids only
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_CancelGrouping_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+        {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID + 1, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 2);
+    ASSERT_EQ(getter->cancelCalls_.size(), 2u);
+    EXPECT_EQ(getter->cancelCalls_[0].first, TEST_RECORD_ID);
+    ASSERT_EQ(getter->cancelCalls_[0].second.size(), 1u);
+    EXPECT_EQ(getter->cancelCalls_[0].second[0], "file_001");
+    EXPECT_EQ(getter->cancelCalls_[1].first, TEST_RECORD_ID + 1);
+    ASSERT_EQ(getter->cancelCalls_[1].second.size(), 1u);
+    EXPECT_EQ(getter->cancelCalls_[1].second[0], "file_002");
+}
+
+/**
+ * @tc.name: OnRemoveData_NoFiles_NoCall_001
+ * @tc.desc: should not call OnCancel when the tree contains directories only
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NoFiles_NoCall_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"", "root_dir", 1, -1, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+}
+
+/**
+ * @tc.name: OnRemoveData_NullProvider_NoCrash_001
+ * @tc.desc: should not crash when there is no provider on OnRemoveData
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NullProvider_NoCrash_001, TestSize.Level1)
+{
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {}, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
 }
 
 // ===== CheckAuthorization Tests (AC-04.1, AC-04.2) =====
