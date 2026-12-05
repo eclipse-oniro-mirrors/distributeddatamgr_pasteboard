@@ -733,30 +733,49 @@ static void MakeVirtualFileEntry(const std::string &mimeType, const FuseNode &ro
     entry = newEntry;
 }
 
-static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node);
-static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node);
-static bool ConvertFileNode(const ::ohos::pasteboard::pasteboard::VirtualFileItem &file, FuseNode &node)
+// Conversion-time failures that the tree walk cannot express: FILE_SIZE needs
+// the struct's Optional has_value() state (an absent size and an explicit -1
+// both look like -1 in a FuseNode), so it is reported here.
+enum class VirtualItemError : int32_t {
+    NONE = 0,
+    ITEM,      // the VirtualItem union holds neither file nor dir
+    FILE_SIZE, // an explicitly provided file size is negative
+};
+
+static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node,
+    VirtualItemError &err);
+static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node,
+    VirtualItemError &err);
+static bool ConvertFileNode(const ::ohos::pasteboard::pasteboard::VirtualFileItem &file, FuseNode &node,
+    VirtualItemError &err)
 {
     node.id = file.id;
     node.name = file.base.name;
     node.type = static_cast<int32_t>(file.base.type.get_key());
+    if (file.size.has_value() && file.size.value() < 0) {
+        err = VirtualItemError::FILE_SIZE;
+        return false;
+    }
     node.size = file.size.value_or(-1);
     node.modifyTime = static_cast<int64_t>(file.base.modifyTime);
     return true;
 }
 
-static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node)
+static bool ConvertVirtualItem(const ::ohos::pasteboard::pasteboard::VirtualItem &item, FuseNode &node,
+    VirtualItemError &err)
 {
     if (item.holds_file()) {
-        return ConvertFileNode(item.get_file_ref(), node);
+        return ConvertFileNode(item.get_file_ref(), node, err);
     }
     if (item.holds_dir()) {
-        return ConvertDirChildren(item.get_dir_ref(), node);
+        return ConvertDirChildren(item.get_dir_ref(), node, err);
     }
+    err = VirtualItemError::ITEM;
     return false;
 }
 
-static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node)
+static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirItem &dir, FuseNode &node,
+    VirtualItemError &err)
 {
     node.name = dir.base.name;
     node.type = 1;
@@ -767,7 +786,7 @@ static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirI
     }
     for (const auto &child : dir.subItems.value()) {
         FuseNode childNode;
-        if (!ConvertVirtualItem(child, childNode)) {
+        if (!ConvertVirtualItem(child, childNode, err)) {
             return false;
         }
         node.children.emplace_back(std::move(childNode));
@@ -775,6 +794,33 @@ static bool ConvertDirChildren(const ::ohos::pasteboard::pasteboard::VirtualDirI
     return true;
 }
 
+static void ReportVirtualTreeError(VirtualTreeError error)
+{
+    switch (error) {
+        case VirtualTreeError::FILE_NAME:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "fileName is invalid");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: fileName is invalid");
+            return;
+        case VirtualTreeError::FILE_ID:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "fileId is invalid");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: fileId is invalid");
+            return;
+        case VirtualTreeError::DEPTH:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "virtual file tree depth exceeds limit");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: virtual file tree depth exceeds limit");
+            return;
+        case VirtualTreeError::COUNT:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "virtual file count exceeds limit");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: virtual file count exceeds limit");
+            return;
+        default:
+            return;
+    }
+}
 } // namespace
 bool BuildVirtualFileEntry(const std::string &mimeType,
     const ::ohos::pasteboard::pasteboard::VirtualFileInfo &vfi,
@@ -795,9 +841,21 @@ bool BuildVirtualFileEntry(const std::string &mimeType,
         return false;
     }
     FuseNode rootEntry;
-    if (!ConvertVirtualItem(vfi.itemInfo, rootEntry)) {
+    VirtualItemError itemError = VirtualItemError::NONE;
+    if (!ConvertVirtualItem(vfi.itemInfo, rootEntry, itemError)) {
+        if (itemError == VirtualItemError::FILE_SIZE) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "fileSize is invalid");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: fileSize is invalid");
+            return false;
+        }
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error: itemInfo is invalid");
+        return false;
+    }
+    auto treeError = ValidateVirtualFileTree(rootEntry);
+    if (treeError != VirtualTreeError::NONE) {
+        ReportVirtualTreeError(treeError);
         return false;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).
