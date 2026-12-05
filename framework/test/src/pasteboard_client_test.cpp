@@ -1494,7 +1494,7 @@ HWTEST_F(PasteboardClientTest, GetPasteDataInfoTest007, TestSize.Level0)
     constexpr int32_t MAX_RETRY_TIMES = 5;
     bool isDelayedData = false;
     bool isDelayedRecord = false;
-    for {
+    for (int32_t i = 0; i < MAX_RETRY_TIMES; ++i) {
         PasteboardClient::GetInstance()->Clear();
         auto newData = PasteboardClient::GetInstance()->CreatePlainTextData("helloWorld");
         ASSERT_NE(newData, nullptr);
