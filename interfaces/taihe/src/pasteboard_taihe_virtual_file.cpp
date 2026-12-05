@@ -817,6 +817,16 @@ static void ReportVirtualTreeError(VirtualTreeError error)
             taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
                 "Parameter error: virtual file count exceeds limit");
             return;
+        case VirtualTreeError::FILE_NAME_DUP:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "fileName is duplicated");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: fileName is duplicated");
+            return;
+        case VirtualTreeError::FILE_ID_DUP:
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "fileId is duplicated");
+            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+                "Parameter error: fileId is duplicated");
+            return;
         default:
             return;
     }
