@@ -123,9 +123,13 @@ public:
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead callback failed, ret=%{public}d", result->ret);
             return result->ret;
         }
+        if (result->bytesRead > static_cast<uint32_t>(length)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead bytesRead exceeds length, id:%{public}s",
+                id.c_str());
+            return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
+        }
         if (result->bytesRead > 0) {
-            uint32_t safeLen = std::min(result->bytesRead, static_cast<uint32_t>(length));
-            data.assign(result->buffer.begin(), result->buffer.begin() + safeLen);
+            data.assign(result->buffer.begin(), result->buffer.begin() + result->bytesRead);
         }
         return 0;
     }
