@@ -121,6 +121,19 @@ struct FuseNode {
     }
 };
 
+enum class VirtualTreeError : int32_t {
+    NONE = 0,
+    FILE_NAME,
+    FILE_ID,
+    DEPTH,
+    COUNT,
+};
+
+// Validates a virtual-file tree built from API input. Unlike the
+// deserialize-time node validation, a file node may carry size = -1
+// (unknown until the onStat callback runs), so size is not checked here.
+VirtualTreeError ValidateVirtualFileTree(const FuseNode &root);
+
 std::vector<uint8_t> SerializeTree(const FuseNode &root);
 std::shared_ptr<FuseNode> DeserializeTree(const std::vector<uint8_t> &blob);
 

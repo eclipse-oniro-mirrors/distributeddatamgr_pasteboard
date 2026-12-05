@@ -137,7 +137,41 @@ bool DeserializeNode(const std::vector<uint8_t> &buf, size_t &offset,
     return true;
 }
 
+// Mirrors the NAPI input-parse boundary semantics: depth > MAX_VIRTUAL_FILE_DEPTH
+// and count >= MAX_VIRTUAL_FILE_COUNT are rejected at node entry (the root enters
+// at depth 0 and is node 1); the name is checked on every node, the id on file
+// nodes only; a file node may keep size = -1 (unknown until onStat runs).
+VirtualTreeError ValidateNodeTree(const FuseNode &node, uint32_t depth, uint32_t &count)
+{
+    if (depth > MAX_VIRTUAL_FILE_DEPTH) {
+        return VirtualTreeError::DEPTH;
+    }
+    if (count >= MAX_VIRTUAL_FILE_COUNT) {
+        return VirtualTreeError::COUNT;
+    }
+    ++count;
+    if (!IsValidFileName(node.name)) {
+        return VirtualTreeError::FILE_NAME;
+    }
+    if (node.IsFile() && !IsValidFileId(node.id)) {
+        return VirtualTreeError::FILE_ID;
+    }
+    for (const auto &child : node.children) {
+        auto error = ValidateNodeTree(child, depth + 1, count);
+        if (error != VirtualTreeError::NONE) {
+            return error;
+        }
+    }
+    return VirtualTreeError::NONE;
+}
+
 } // namespace
+
+VirtualTreeError ValidateVirtualFileTree(const FuseNode &root)
+{
+    uint32_t count = 0;
+    return ValidateNodeTree(root, 0, count);
+}
 
 std::vector<uint8_t> SerializeTree(const FuseNode &root)
 {
