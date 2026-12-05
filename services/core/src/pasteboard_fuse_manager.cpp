@@ -986,6 +986,14 @@ int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
         std::vector<uint8_t> part;
         for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
             if (attempt > 0) {
+                // Hard budget: no NEW attempt may start once the deadline has passed.
+                // A single in-flight OnRead IPC (bounded by FUSE_IPC_TIMEOUT_MS) may
+                // still overrun the budget, but no further work is scheduled.
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                        "OnRead retry skipped, deadline exceeded, attempt:%{public}d", attempt + 1);
+                    break;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
             }
             part.clear();

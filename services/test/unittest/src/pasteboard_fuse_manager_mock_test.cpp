@@ -1031,6 +1031,36 @@ HWTEST_F(PasteboardFuseManagerTest, ReadHandler_TransientRetryThenFill_001, Test
     EXPECT_EQ(static_cast<unsigned char>(buf[0]), 0xEF);
 }
 
+/**
+ * @tc.name: ReadHandler_DeadlineStopsRetries_001
+ * @tc.desc: no new retry attempt may start once the read deadline has passed
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, ReadHandler_DeadlineStopsRetries_001, TestSize.Level1)
+{
+    SetupAuthorizedContext(TEST_PID);
+    auto *getter = new MockFuseGetter();
+    // 10ms per call: attempt 0 at ~10ms (before the 30ms deadline), attempt 1's
+    // pre-check still passes, attempt 2's pre-check is necessarily past the
+    // deadline (>= 50ms retry delay elapsed). Old behavior runs all 3 attempts.
+    getter->onReadHook_ = [](int64_t offset, int32_t length, std::vector<uint8_t> &data) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return -1;
+    };
+    fuse_->providers_[TEST_USER_ID] = getter;
+    fuse_->readDeadline_ = std::chrono::milliseconds(30);
+    int fd = fuse_->nextFd_++;
+    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0, 10};
+    struct fuse_file_info fi{};
+    fi.fh = static_cast<uint64_t>(fd);
+    char buf[1024] = {0};
+    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 10, 0, &fi);
+    EXPECT_EQ(ret, -EIO);
+    // A failing provider always exhausts MAX_READ_RETRIES+1 = 3 attempts unless the
+    // deadline stops them; after the fix at most 2 attempts may start.
+    EXPECT_LT(getter->readCallCount_, 3);
+}
+
 // ===== ReleaseHandler Tests (AC-04.6) =====
 
 /**
