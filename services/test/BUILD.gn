@@ -99,6 +99,7 @@ ohos_unittest("PasteboardFuseManagerMockTest") {
     "unittest/mock/virtual_file/fuse_api_mock.cpp",
     "unittest/mock/virtual_file/fuse_mount_api_mock.cpp",
     "unittest/src/pasteboard_fuse_manager_mock_test.cpp",
+    "unittest/src/pasteboard_fuse_manager_read_mock_test.cpp",
   ]
   configs = [ ":module_private_config" ]
   external_deps = [

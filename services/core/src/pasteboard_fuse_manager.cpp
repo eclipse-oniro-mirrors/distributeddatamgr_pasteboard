@@ -949,6 +949,74 @@ int PasteboardFuseManager::OpenByPath(const HandlerContext &ctx, const std::stri
     return ctx.self->OpenLocked(ctx, path, fi);
 }
 
+// Clamps the read request to the known file end (UDMF-style) and the per-IPC cap.
+size_t PasteboardFuseManager::ClampExpectedReadSize(off_t offset, size_t size, int64_t fileSize)
+{
+    size_t expected = size;
+    if (fileSize >= 0) {
+        uint64_t available = static_cast<uint64_t>(fileSize) - static_cast<uint64_t>(offset);
+        expected = std::min<size_t>(expected, static_cast<size_t>(available));
+    }
+    return std::min<size_t>(expected, static_cast<size_t>(MAX_READ_SIZE));
+}
+
+// Runs one provider OnRead with the fixed attempt budget. A new attempt never
+// starts once the deadline has passed; a single in-flight OnRead IPC (bounded
+// by FUSE_IPC_TIMEOUT_MS) may still overrun the budget, but no further work
+// is scheduled. Returns the provider return code.
+int32_t PasteboardFuseManager::OnReadWithAttempts(const sptr<IPasteboardFuseGetter> &provider, uint32_t recordId,
+    const std::string &fileId, off_t offset, int32_t length, std::vector<uint8_t> &part,
+    const std::chrono::steady_clock::time_point &deadline)
+{
+    int32_t ipcRet = -1;
+    for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
+        if (attempt > 0) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                    "OnRead retry skipped, deadline exceeded, attempt:%{public}d", attempt + 1);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
+        }
+        part.clear();
+        ipcRet = provider->OnRead(recordId, fileId, offset, length, part);
+        if (ipcRet == 0) {
+            break;
+        }
+        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+            "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ipcRet,
+            static_cast<long>(offset));
+    }
+    return ipcRet;
+}
+
+// Validates one provider reply. READ_PART_VALID: the part is usable;
+// READ_PART_END_OF_DATA: an empty reply for an unknown-size file ends the
+// fill-up; -EIO: contract violation.
+constexpr int READ_PART_VALID = 0;
+constexpr int READ_PART_END_OF_DATA = 1;
+int PasteboardFuseManager::ValidateReadPart(const std::vector<uint8_t> &part, int32_t remaining, int64_t fileSize,
+    const std::string &path, off_t partOffset)
+{
+    if (part.size() > static_cast<size_t>(remaining)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "OnRead returned more bytes than requested, path:%{public}s, expected:%{public}d, got:%{public}zu",
+            path.c_str(), remaining, part.size());
+        return -EIO;
+    }
+    if (!part.empty()) {
+        return READ_PART_VALID;
+    }
+    if (fileSize < 0) {
+        // Unknown size: the provider reporting end-of-data ends the fill-up.
+        return READ_PART_END_OF_DATA;
+    }
+    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+        "OnRead returned empty data while size is known, path:%{public}s, offset:%{public}ld",
+        path.c_str(), static_cast<long>(partOffset));
+    return -EIO;
+}
+
 int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
     const sptr<IPasteboardFuseGetter> &provider, const std::string &fileId, uint32_t recordId,
     const std::string &path, off_t offset, size_t size, char *buf, int64_t fileSize)
@@ -960,12 +1028,7 @@ int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
         return 0;
     }
     // Never ask the provider for bytes past the known file end (UDMF-style clamping).
-    size_t expected = size;
-    if (fileSize >= 0) {
-        uint64_t available = static_cast<uint64_t>(fileSize) - static_cast<uint64_t>(offset);
-        expected = std::min<size_t>(expected, static_cast<size_t>(available));
-    }
-    expected = std::min<size_t>(expected, static_cast<size_t>(MAX_READ_SIZE));
+    size_t expected = ClampExpectedReadSize(offset, size, fileSize);
     if (expected == 0) {
         return 0;
     }
@@ -982,49 +1045,20 @@ int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
             return -EIO;
         }
         int32_t remaining = static_cast<int32_t>(expected - done);
-        int32_t ipcRet = -1;
+        off_t partOffset = offset + static_cast<off_t>(done);
         std::vector<uint8_t> part;
-        for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
-            if (attempt > 0) {
-                // Hard budget: no NEW attempt may start once the deadline has passed.
-                // A single in-flight OnRead IPC (bounded by FUSE_IPC_TIMEOUT_MS) may
-                // still overrun the budget, but no further work is scheduled.
-                if (std::chrono::steady_clock::now() >= deadline) {
-                    PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
-                        "OnRead retry skipped, deadline exceeded, attempt:%{public}d", attempt + 1);
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
-            }
-            part.clear();
-            ipcRet = provider->OnRead(recordId, fileId, offset + static_cast<off_t>(done), remaining, part);
-            if (ipcRet == 0) {
-                break;
-            }
-            PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
-                "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ipcRet,
-                static_cast<long>(offset) + static_cast<long>(done));
-        }
+        int32_t ipcRet = OnReadWithAttempts(provider, recordId, fileId, partOffset, remaining, part, deadline);
         if (ipcRet != 0) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
                 "OnRead failed after %{public}d attempts, ret:%{public}d", MAX_READ_RETRIES + 1, ipcRet);
             return -EIO;
         }
-        if (part.size() > static_cast<size_t>(remaining)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-                "OnRead returned more bytes than requested, path:%{public}s, expected:%{public}d, got:%{public}zu",
-                path.c_str(), remaining, part.size());
-            return -EIO;
+        int valid = ValidateReadPart(part, remaining, fileSize, path, partOffset);
+        if (valid == READ_PART_END_OF_DATA) {
+            break;
         }
-        if (part.empty()) {
-            if (fileSize < 0) {
-                // Unknown size: the provider reporting end-of-data ends the fill-up.
-                break;
-            }
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-                "OnRead returned empty data while size is known, path:%{public}s, offset:%{public}ld",
-                path.c_str(), static_cast<long>(offset) + static_cast<long>(done));
-            return -EIO;
+        if (valid != READ_PART_VALID) {
+            return valid;
         }
         accumulated.insert(accumulated.end(), part.begin(), part.end());
         done += part.size();

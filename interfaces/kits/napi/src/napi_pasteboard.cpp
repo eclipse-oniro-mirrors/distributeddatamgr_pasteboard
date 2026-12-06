@@ -485,7 +485,7 @@ private:
             size_t maxLen = static_cast<size_t>(ctx->length);
             if (length > maxLen) {
                 // Over-read: reject instead of silently truncating, mirroring the
-                // NDK CapiFuseGetter guard so all bindings behave the same.
+                // C-API CapiFuseGetter guard so all bindings behave the same.
                 PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI,
                     "onRead result longer than requested, requested:%{public}d, got:%{public}zu", ctx->length,
                     length);

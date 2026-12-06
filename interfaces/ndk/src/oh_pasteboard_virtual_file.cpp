@@ -55,6 +55,38 @@ static PASTEBOARD_ErrCode GetMappedCode(int32_t code)
     return ERR_INNER_ERROR;
 }
 
+struct ReadAsyncResult {
+    int ret = -1;
+    std::vector<uint8_t> buffer;
+    uint32_t bytesRead = 0;
+    bool done = false;
+    std::mutex mtx;
+    std::condition_variable cv;
+};
+
+// Validates a finished read callback result. On success the read bytes are
+// assigned to data; otherwise the error code to propagate is returned.
+static int32_t ValidateReadResult(const ReadAsyncResult &result, int32_t length,
+    const std::string &id, std::vector<uint8_t> &data)
+{
+    if (!result.done) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead callback timeout, id:%{public}s", id.c_str());
+        return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
+    }
+    if (result.ret != 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead callback failed, ret=%{public}d", result.ret);
+        return result.ret;
+    }
+    if (result.bytesRead > static_cast<uint32_t>(length)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead bytesRead exceeds length, id:%{public}s", id.c_str());
+        return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
+    }
+    if (result.bytesRead > 0) {
+        data.assign(result.buffer.begin(), result.buffer.begin() + result.bytesRead);
+    }
+    return 0;
+}
+
 class CapiFuseGetter final : public PasteboardFuseGetterClient {
 public:
     CapiFuseGetter(const OH_UDMF_VirtualFileCallbacks *callbacks, void *context,
@@ -89,15 +121,7 @@ public:
         if (length <= 0) {
             return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
         }
-        struct ReadResult {
-            int ret = -1;
-            std::vector<uint8_t> buffer;
-            uint32_t bytesRead = 0;
-            bool done = false;
-            std::mutex mtx;
-            std::condition_variable cv;
-        };
-        auto result = std::make_shared<ReadResult>();
+        auto result = std::make_shared<ReadAsyncResult>();
         result->buffer.resize(length);
         auto cb = onRead_;
         auto ctx = context_;
@@ -115,23 +139,7 @@ public:
             result->cv.wait_for(lock, std::chrono::seconds(CALLBACK_TIMEOUT_S),
                 [&result]() { return result->done; });
         }
-        if (!result->done) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead callback timeout, id:%{public}s", id.c_str());
-            return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
-        }
-        if (result->ret != 0) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead callback failed, ret=%{public}d", result->ret);
-            return result->ret;
-        }
-        if (result->bytesRead > static_cast<uint32_t>(length)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "OnRead bytesRead exceeds length, id:%{public}s",
-                id.c_str());
-            return static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
-        }
-        if (result->bytesRead > 0) {
-            data.assign(result->buffer.begin(), result->buffer.begin() + result->bytesRead);
-        }
-        return 0;
+        return ValidateReadResult(*result, length, id, data);
     }
 
     int32_t OnStat(uint32_t recordId, const std::string &id, FuseFileStat &stat) override

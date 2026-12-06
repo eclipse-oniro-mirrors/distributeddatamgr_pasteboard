@@ -108,6 +108,12 @@ private:
         const std::string &filePath) const;
     static void FillFuseOps(struct fuse_lowlevel_ops &ops);
     int32_t CreateFuseSessionLocked(int32_t userId, const std::string &mountPath, int32_t fuseFd);
+    static size_t ClampExpectedReadSize(off_t offset, size_t size, int64_t fileSize);
+    static int32_t OnReadWithAttempts(const sptr<IPasteboardFuseGetter> &provider, uint32_t recordId,
+        const std::string &fileId, off_t offset, int32_t length, std::vector<uint8_t> &part,
+        const std::chrono::steady_clock::time_point &deadline);
+    static int ValidateReadPart(const std::vector<uint8_t> &part, int32_t remaining, int64_t fileSize,
+        const std::string &path, off_t partOffset);
     static int InvokeOnReadWithRetry(PasteboardFuseManager *self, const sptr<IPasteboardFuseGetter> &provider,
         const std::string &fileId, uint32_t recordId, const std::string &path, off_t offset, size_t size, char *buf,
         int64_t fileSize);
