@@ -85,11 +85,18 @@ public:
     }
     int32_t OnCancel(uint32_t recordId, const std::vector<std::string> &idList) override
     {
-        ++cancelCount_;
+        // Simulates a slow provider (e.g. the copy app whose worker thread is blocked in
+        // clearSync and cannot run the cancel callback promptly).
+        if (onCancelSleepMs_.load() > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(onCancelSleepMs_.load()));
+        }
         lastCancelRecordId_ = recordId;
         lastCancelIds_ = idList;
         cancelCalls_.emplace_back(recordId, idList);
         cancelCalled_ = true;
+        // Written last with release semantics: WaitForCancelCalls polls this counter with
+        // acquire semantics, so all field writes above are visible once the count is seen.
+        cancelCount_.fetch_add(1, std::memory_order_release);
         return cancelRet_;
     }
 
@@ -99,6 +106,9 @@ public:
     int32_t statRet_ = 0;
     int32_t cancelRet_ = 0;
     bool cancelCalled_ = false;
+    // Slow-provider knob for the async-cancel tests: OnCancel parks this long before
+    // recording the call.
+    std::atomic<int32_t> onCancelSleepMs_{0};
     // Transient-failure knobs: while positive, the next N calls fail with -1
     // before falling back to the regular return values.
     int32_t readFailRemaining_ = 0;
@@ -110,9 +120,10 @@ public:
     // Every OnRead call as (offset, length), for fill-up loop assertions.
     std::vector<std::pair<int64_t, int32_t>> readCalls_;
     int32_t readCallCount_ = 0;
-    // OnCancel forensics: total calls, last call's fields, and the full call log
+    // OnCancel forensics: total calls (atomic, written last in OnCancel as the polling
+    // barrier for the async notification), last call's fields, and the full call log
     // as (recordId, idList) pairs, for notify-trigger assertions.
-    int32_t cancelCount_ = 0;
+    std::atomic<int32_t> cancelCount_{0};
     uint32_t lastCancelRecordId_ = 0;
     std::vector<std::string> lastCancelIds_;
     std::vector<std::pair<uint32_t, std::vector<std::string>>> cancelCalls_;
@@ -121,6 +132,21 @@ public:
 // Reset per test by PasteboardFuseManagerTest::SetUp; incremented by CountingFiller
 // (both live in pasteboard_fuse_manager_mock_test.cpp with the readdir tests).
 static int g_testFillerCount = 0;
+
+// The provider cancel notification runs on a detached worker thread, so tests must poll
+// for the OnCancel calls instead of asserting right after the trigger. Returns true once
+// the mock has recorded expectedCount calls, false on timeout.
+inline bool WaitForCancelCalls(const MockFuseGetter &getter, int32_t expectedCount, int32_t timeoutMs = 5000)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (getter.cancelCount_.load(std::memory_order_acquire) >= expectedCount) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(PARK_INTERVAL_MS));
+    }
+    return getter.cancelCount_.load(std::memory_order_acquire) >= expectedCount;
+}
 
 class PasteboardFuseManagerTest : public testing::Test {
 public:

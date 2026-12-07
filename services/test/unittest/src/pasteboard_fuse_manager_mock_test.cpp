@@ -166,17 +166,51 @@ HWTEST_F(PasteboardFuseManagerTest, OnAged_001, TestSize.Level1)
 HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NotifiesCancel_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
+    // Keep a strong reference for the assertions below: the trigger erases the manager's
+    // sptr (CleanupLocked) and the detached notify worker releases its lambda copy when
+    // done, which would drop the refcount to zero and delete the mock otherwise.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
     std::vector<FuseNode> infos = {
         {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
         {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID, {}},
     };
     fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->OnRemoveData(TEST_USER_ID);
-    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
     EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
     ASSERT_EQ(getter->lastCancelIds_.size(), 2u);
     EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
     EXPECT_EQ(getter->lastCancelIds_[1], "file_002");
+}
+
+/**
+ * @tc.name: OnRemoveData_CancelNotBlocking_001
+ * @tc.desc: OnRemoveData must not block on a slow provider OnCancel; the notification runs on
+ *           a worker thread, otherwise a clearSync from the copy app itself deadlocks the
+ *           app's main thread on the synchronous round-trip
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_CancelNotBlocking_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Strong reference: the worker deletes the mock once its lambda copy is released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    constexpr int32_t SLOW_CANCEL_MS = 2000;
+    getter->onCancelSleepMs_ = SLOW_CANCEL_MS;
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+
+    auto begin = std::chrono::steady_clock::now();
+    fuse_->OnRemoveData(TEST_USER_ID);
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - begin).count();
+    EXPECT_LT(elapsedMs, SLOW_CANCEL_MS / 2);
+
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
 }
 
 /**
@@ -187,12 +221,16 @@ HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NotifiesCancel_001, TestSize.Le
 HWTEST_F(PasteboardFuseManagerTest, OnAged_NotifiesCancel_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
     std::vector<FuseNode> infos = {
         {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
     };
     fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->OnAged(TEST_USER_ID);
-    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
     EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
     ASSERT_EQ(getter->lastCancelIds_.size(), 1u);
     EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
@@ -206,12 +244,16 @@ HWTEST_F(PasteboardFuseManagerTest, OnAged_NotifiesCancel_001, TestSize.Level1)
 HWTEST_F(PasteboardFuseManagerTest, OnAppExit_CopyApp_NotifiesCancel_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
     std::vector<FuseNode> infos = {
         {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
     };
     fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
-    EXPECT_EQ(getter->cancelCount_, 1);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
     EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
 }
 
@@ -257,13 +299,17 @@ HWTEST_F(PasteboardFuseManagerTest, OnProviderDied_DoesNotNotify_001, TestSize.L
 HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_CancelGrouping_001, TestSize.Level1)
 {
     auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
     std::vector<FuseNode> infos = {
         {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
         {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID + 1, {}},
     };
     fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
     fuse_->OnRemoveData(TEST_USER_ID);
-    EXPECT_EQ(getter->cancelCount_, 2);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 2));
+    EXPECT_EQ(getter->cancelCount_.load(), 2);
     ASSERT_EQ(getter->cancelCalls_.size(), 2u);
     EXPECT_EQ(getter->cancelCalls_[0].first, TEST_RECORD_ID);
     ASSERT_EQ(getter->cancelCalls_[0].second.size(), 1u);

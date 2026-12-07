@@ -32,6 +32,7 @@
 
 #include "securec.h"
 
+#include "common/pasteboard_common_utils.h"
 #include "fuse_mount.h"
 #include "ipc_skeleton.h"
 #include "paste_data_record.h"
@@ -500,8 +501,8 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
         StopSessionLoop(userId);
     }
     if (notifyCancel) {
-        // Called outside mutex_: OnCancel is a synchronous IPC. The provider process
-        // may be exiting concurrently; the call is best-effort by design.
+        // Called outside mutex_ and dispatched on a detached worker (see NotifyProviderCancel):
+        // the OnCancel IPC must not block the client-death callback.
         NotifyProviderCancel(provider, rootNodes);
     }
     return 0;
@@ -580,7 +581,8 @@ void PasteboardFuseManager::OnAged(int32_t userId)
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
-    // Called outside mutex_: OnCancel is a synchronous IPC.
+    // Dispatched on a detached worker (see NotifyProviderCancel): the OnCancel IPC
+    // must not block the aging callback.
     NotifyProviderCancel(provider, rootNodes);
 }
 
@@ -590,19 +592,31 @@ void PasteboardFuseManager::NotifyProviderCancel(const sptr<IPasteboardFuseGette
     if (provider == nullptr) {
         return;
     }
-    std::map<uint32_t, std::vector<std::string>> grouped;
-    CollectFileIdsByRecord(rootNodes, grouped);
-    for (const auto &[recordId, ids] : grouped) {
-        if (ids.empty()) {
-            continue;
+    // OnCancel is a synchronous IPC and may target the very app that is blocked waiting for
+    // the current service call to return (e.g. the copy app itself calling clearSync, whose
+    // worker thread would then be busy forever). Notifying on the caller's thread would
+    // freeze that app for the whole round-trip and, when the provider dispatches the cancel
+    // callback to that blocked thread, degenerate into a circular wait. The provider and
+    // node snapshot is already taken, so dispatch the notification on a detached worker:
+    // the trigger (clear/age/app-exit) returns immediately and the provider handles the
+    // cancel once its thread is free again.
+    std::thread notifyThread([provider, rootNodes]() {
+        std::map<uint32_t, std::vector<std::string>> grouped;
+        CollectFileIdsByRecord(rootNodes, grouped);
+        for (const auto &[recordId, ids] : grouped) {
+            if (ids.empty()) {
+                continue;
+            }
+            // Best-effort by design (aligned with the UDMF fuse controller's ProviderCancel):
+            // the provider has its own timeout and rejects late completions on its own.
+            int32_t ret = provider->OnCancel(recordId, ids);
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+                "NotifyProviderCancel recordId:%{public}u, fileCount:%{public}zu, ret:%{public}d", recordId,
+                ids.size(), ret);
         }
-        // Best-effort by design (aligned with the UDMF fuse controller's ProviderCancel):
-        // the provider has its own timeout and rejects late completions on its own.
-        int32_t ret = provider->OnCancel(recordId, ids);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-            "NotifyProviderCancel recordId:%{public}u, fileCount:%{public}zu, ret:%{public}d", recordId,
-            ids.size(), ret);
-    }
+    });
+    PasteBoardCommonUtils::SetThreadTaskName(notifyThread, "FuseNotifyCanc");
+    notifyThread.detach();
 }
 
 void PasteboardFuseManager::OnRemoveData(int32_t userId)
@@ -623,7 +637,9 @@ void PasteboardFuseManager::OnRemoveData(int32_t userId)
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
-    // Called outside mutex_: OnCancel is a synchronous IPC.
+    // Dispatched on a detached worker (see NotifyProviderCancel): this runs on the Clear IPC
+    // path, and the OnCancel round-trip may target the clearing app itself, so the reply must
+    // not wait for the provider.
     NotifyProviderCancel(provider, rootNodes);
 }
 
