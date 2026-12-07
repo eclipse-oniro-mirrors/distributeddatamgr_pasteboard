@@ -32,12 +32,54 @@
 
 #include "securec.h"
 
+#include "common/pasteboard_common_utils.h"
 #include "fuse_mount.h"
 #include "ipc_skeleton.h"
 #include "paste_data_record.h"
 #include "pasteboard_error.h"
 namespace OHOS {
 namespace MiscServices {
+namespace {
+// RAII guard so every fill-up exit path releases the read slot exactly once.
+template <std::ptrdiff_t N>
+class ReadSemaphoreGuard {
+public:
+    explicit ReadSemaphoreGuard(std::counting_semaphore<N> &sem) : sem_(sem)
+    {
+        sem_.acquire();
+    }
+    ~ReadSemaphoreGuard()
+    {
+        sem_.release();
+    }
+    ReadSemaphoreGuard(const ReadSemaphoreGuard &) = delete;
+    ReadSemaphoreGuard &operator=(const ReadSemaphoreGuard &) = delete;
+
+private:
+    std::counting_semaphore<N> &sem_;
+};
+
+// Groups file-node ids by record id (recursive pre-order over the registered
+// trees; depth is bounded by MAX_VIRTUAL_FILE_DEPTH).
+void CollectFileIdsByRecord(const FuseNode &node, std::map<uint32_t, std::vector<std::string>> &grouped)
+{
+    if (node.IsFile()) {
+        grouped[node.recordId].push_back(node.id);
+        return;
+    }
+    for (const auto &child : node.children) {
+        CollectFileIdsByRecord(child, grouped);
+    }
+}
+
+void CollectFileIdsByRecord(const std::vector<FuseNode> &rootNodes,
+    std::map<uint32_t, std::vector<std::string>> &grouped)
+{
+    for (const auto &root : rootNodes) {
+        CollectFileIdsByRecord(root, grouped);
+    }
+}
+} // namespace
 
 int32_t PasteboardFuseManager::MountFuse(int32_t userId, const std::string &path, int32_t &fuseFd)
 {
@@ -433,6 +475,9 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnAppExit pid:%{public}d, userId:%{public}d", pid, userId);
     bool needStop = false;
+    bool notifyCancel = false;
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto providerIt = providers_.find(userId);
@@ -440,14 +485,25 @@ int32_t PasteboardFuseManager::OnAppExit(pid_t pid, int32_t userId)
         bool isCopyApp = providerIt != providers_.end() && providerIt->second != nullptr &&
             providerPidIt != providerPids_.end() && providerPidIt->second == pid;
         if (isCopyApp) {
+            provider = providerIt->second;
+            auto nodesIt = rootNodes_.find(userId);
+            if (nodesIt != rootNodes_.end()) {
+                rootNodes = nodesIt->second;
+            }
             CleanupCopyAppLocked(userId);
             needStop = true;
+            notifyCancel = true;
         } else {
             needStop = CleanupPasteAppLocked(pid, userId);
         }
     }
     if (needStop) {
         StopSessionLoop(userId);
+    }
+    if (notifyCancel) {
+        // Called outside mutex_ and dispatched on a detached worker (see NotifyProviderCancel):
+        // the OnCancel IPC must not block the client-death callback.
+        NotifyProviderCancel(provider, rootNodes);
     }
     return 0;
 }
@@ -510,21 +566,81 @@ bool PasteboardFuseManager::CleanupPasteAppLocked(pid_t pid, int32_t userId)
 void PasteboardFuseManager::OnAged(int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnAged userId:%{public}d", userId);
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto providerIt = providers_.find(userId);
+        if (providerIt != providers_.end()) {
+            provider = providerIt->second;
+        }
+        auto nodesIt = rootNodes_.find(userId);
+        if (nodesIt != rootNodes_.end()) {
+            rootNodes = nodesIt->second;
+        }
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
+    // Dispatched on a detached worker (see NotifyProviderCancel): the OnCancel IPC
+    // must not block the aging callback.
+    NotifyProviderCancel(provider, rootNodes);
+}
+
+void PasteboardFuseManager::NotifyProviderCancel(const sptr<IPasteboardFuseGetter> &provider,
+    const std::vector<FuseNode> &rootNodes)
+{
+    if (provider == nullptr) {
+        return;
+    }
+    // OnCancel is a synchronous IPC and may target the very app that is blocked waiting for
+    // the current service call to return (e.g. the copy app itself calling clearSync, whose
+    // worker thread would then be busy forever). Notifying on the caller's thread would
+    // freeze that app for the whole round-trip and, when the provider dispatches the cancel
+    // callback to that blocked thread, degenerate into a circular wait. The provider and
+    // node snapshot is already taken, so dispatch the notification on a detached worker:
+    // the trigger (clear/age/app-exit) returns immediately and the provider handles the
+    // cancel once its thread is free again.
+    std::thread notifyThread([provider, rootNodes]() {
+        std::map<uint32_t, std::vector<std::string>> grouped;
+        CollectFileIdsByRecord(rootNodes, grouped);
+        for (const auto &[recordId, ids] : grouped) {
+            if (ids.empty()) {
+                continue;
+            }
+            // Best-effort by design (aligned with the UDMF fuse controller's ProviderCancel):
+            // the provider has its own timeout and rejects late completions on its own.
+            int32_t ret = provider->OnCancel(recordId, ids);
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+                "NotifyProviderCancel recordId:%{public}u, fileCount:%{public}zu, ret:%{public}d", recordId,
+                ids.size(), ret);
+        }
+    });
+    PasteBoardCommonUtils::SetThreadTaskName(notifyThread, "FuseNotifyCanc");
+    notifyThread.detach();
 }
 
 void PasteboardFuseManager::OnRemoveData(int32_t userId)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "OnRemoveData userId:%{public}d", userId);
+    sptr<IPasteboardFuseGetter> provider;
+    std::vector<FuseNode> rootNodes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto providerIt = providers_.find(userId);
+        if (providerIt != providers_.end()) {
+            provider = providerIt->second;
+        }
+        auto nodesIt = rootNodes_.find(userId);
+        if (nodesIt != rootNodes_.end()) {
+            rootNodes = nodesIt->second;
+        }
         CleanupLocked(userId);
     }
     StopSessionLoop(userId);
+    // Dispatched on a detached worker (see NotifyProviderCancel): this runs on the Clear IPC
+    // path, and the OnCancel round-trip may target the clearing app itself, so the reply must
+    // not wait for the provider.
+    NotifyProviderCancel(provider, rootNodes);
 }
 
 void PasteboardFuseManager::SetProvider(int32_t userId, const sptr<IPasteboardFuseGetter> &provider,
@@ -833,7 +949,7 @@ int PasteboardFuseManager::OpenLocked(const HandlerContext &ctx, const std::stri
         return -ENOENT;
     }
     int32_t fd = self->nextFd_++;
-    self->fdMap_[fd] = { ctx.pid, ctx.userId, fileInfo->fileId, fileInfo->recordId, 0 };
+    self->fdMap_[fd] = { ctx.pid, ctx.userId, fileInfo->fileId, fileInfo->recordId, 0, fileInfo->fileSize };
     fi->fh = static_cast<uint64_t>(fd);
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "OpenLocked path:%{public}s, fd:%{public}d", path.c_str(), fd);
     return 0;
@@ -849,44 +965,128 @@ int PasteboardFuseManager::OpenByPath(const HandlerContext &ctx, const std::stri
     return ctx.self->OpenLocked(ctx, path, fi);
 }
 
-int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
-    const sptr<IPasteboardFuseGetter> &provider, const std::string &fileId, uint32_t recordId,
-    const std::string &path, off_t offset, size_t size, char *buf)
+// Clamps the read request to the known file end (UDMF-style) and the per-IPC cap.
+size_t PasteboardFuseManager::ClampExpectedReadSize(off_t offset, size_t size, int64_t fileSize)
 {
-    int32_t readLen = static_cast<int32_t>(std::min(size, static_cast<size_t>(MAX_READ_SIZE)));
-    self->readSemaphore_.acquire();
-    std::vector<uint8_t> data;
-    int32_t ret = -1;
+    size_t expected = size;
+    if (fileSize >= 0) {
+        uint64_t available = static_cast<uint64_t>(fileSize) - static_cast<uint64_t>(offset);
+        expected = std::min<size_t>(expected, static_cast<size_t>(available));
+    }
+    return std::min<size_t>(expected, static_cast<size_t>(MAX_READ_SIZE));
+}
+
+// Runs one provider OnRead with the fixed attempt budget. A new attempt never
+// starts once the deadline has passed; a single in-flight OnRead IPC (bounded
+// by FUSE_IPC_TIMEOUT_MS) may still overrun the budget, but no further work
+// is scheduled. Returns the provider return code.
+int32_t PasteboardFuseManager::OnReadWithAttempts(const sptr<IPasteboardFuseGetter> &provider, uint32_t recordId,
+    const std::string &fileId, off_t offset, int32_t length, std::vector<uint8_t> &part,
+    const std::chrono::steady_clock::time_point &deadline)
+{
+    int32_t ipcRet = -1;
     for (int32_t attempt = 0; attempt <= MAX_READ_RETRIES; ++attempt) {
         if (attempt > 0) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                    "OnRead retry skipped, deadline exceeded, attempt:%{public}d", attempt + 1);
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(READ_RETRY_DELAY_MS * attempt));
         }
-        data.clear();
-        ret = provider->OnRead(recordId, fileId, offset, readLen, data);
-        if (ret == 0) {
+        part.clear();
+        ipcRet = provider->OnRead(recordId, fileId, offset, length, part);
+        if (ipcRet == 0) {
             break;
         }
         PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
-            "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ret,
+            "OnRead attempt %{public}d failed, ret:%{public}d, offset:%{public}ld", attempt + 1, ipcRet,
             static_cast<long>(offset));
     }
-    self->readSemaphore_.release();
-    if (ret != 0) {
+    return ipcRet;
+}
+
+// Validates one provider reply. READ_PART_VALID: the part is usable;
+// READ_PART_END_OF_DATA: an empty reply for an unknown-size file ends the
+// fill-up; -EIO: contract violation.
+constexpr int READ_PART_VALID = 0;
+constexpr int READ_PART_END_OF_DATA = 1;
+int PasteboardFuseManager::ValidateReadPart(const std::vector<uint8_t> &part, int32_t remaining, int64_t fileSize,
+    const std::string &path, off_t partOffset)
+{
+    if (part.size() > static_cast<size_t>(remaining)) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "OnRead failed after %{public}d attempts, ret:%{public}d", MAX_READ_RETRIES + 1, ret);
+            "OnRead returned more bytes than requested, path:%{public}s, expected:%{public}d, got:%{public}zu",
+            path.c_str(), remaining, part.size());
         return -EIO;
     }
-    size_t copyLen = std::min(data.size(), size);
-    if (copyLen > 0) {
-        if (memcpy_s(buf, size, data.data(), copyLen) != EOK) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "memcpy_s failed");
+    if (!part.empty()) {
+        return READ_PART_VALID;
+    }
+    if (fileSize < 0) {
+        // Unknown size: the provider reporting end-of-data ends the fill-up.
+        return READ_PART_END_OF_DATA;
+    }
+    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+        "OnRead returned empty data while size is known, path:%{public}s, offset:%{public}ld",
+        path.c_str(), static_cast<long>(partOffset));
+    return -EIO;
+}
+
+int PasteboardFuseManager::InvokeOnReadWithRetry(PasteboardFuseManager *self,
+    const sptr<IPasteboardFuseGetter> &provider, const std::string &fileId, uint32_t recordId,
+    const std::string &path, off_t offset, size_t size, char *buf, int64_t fileSize)
+{
+    // True EOF: the only place a short/zero reply is legal. The provider is not invoked.
+    if (fileSize >= 0 && static_cast<int64_t>(offset) >= fileSize) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE,
+            "ReadByPath path:%{public}s, offset:%{public}ld, EOF", path.c_str(), static_cast<long>(offset));
+        return 0;
+    }
+    // Never ask the provider for bytes past the known file end (UDMF-style clamping).
+    size_t expected = ClampExpectedReadSize(offset, size, fileSize);
+    if (expected == 0) {
+        return 0;
+    }
+    ReadSemaphoreGuard<SEMAPHORE_MAX_COUNT> guard(self->readSemaphore_);
+    auto deadline = std::chrono::steady_clock::now() + self->readDeadline_;
+    std::vector<uint8_t> accumulated;
+    accumulated.reserve(expected);
+    size_t done = 0;
+    while (done < expected) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead fill-up deadline exceeded, path:%{public}s, expected:%{public}zu, done:%{public}zu",
+                path.c_str(), expected, done);
             return -EIO;
         }
+        int32_t remaining = static_cast<int32_t>(expected - done);
+        off_t partOffset = offset + static_cast<off_t>(done);
+        std::vector<uint8_t> part;
+        int32_t ipcRet = OnReadWithAttempts(provider, recordId, fileId, partOffset, remaining, part, deadline);
+        if (ipcRet != 0) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "OnRead failed after %{public}d attempts, ret:%{public}d", MAX_READ_RETRIES + 1, ipcRet);
+            return -EIO;
+        }
+        int valid = ValidateReadPart(part, remaining, fileSize, path, partOffset);
+        if (valid == READ_PART_END_OF_DATA) {
+            break;
+        }
+        if (valid != READ_PART_VALID) {
+            return valid;
+        }
+        accumulated.insert(accumulated.end(), part.begin(), part.end());
+        done += part.size();
+    }
+    if (done > 0 && memcpy_s(buf, size, accumulated.data(), done) != EOK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "memcpy_s failed");
+        return -EIO;
     }
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE,
         "ReadByPath path:%{public}s, offset:%{public}ld, size:%{public}zu, read:%{public}zu",
-        path.c_str(), static_cast<long>(offset), size, copyLen);
-    return static_cast<int>(copyLen);
+        path.c_str(), static_cast<long>(offset), size, done);
+    return static_cast<int>(done);
 }
 
 int PasteboardFuseManager::ReadByPath(const HandlerContext &ctx, const std::string &path, char *buf,
@@ -927,7 +1127,8 @@ int PasteboardFuseManager::ReadByPath(const HandlerContext &ctx, const std::stri
     if (size == 0) {
         return 0;
     }
-    return InvokeOnReadWithRetry(self, provider, fdEntry.fileId, fdEntry.recordId, path, offset, size, buf);
+    return InvokeOnReadWithRetry(self, provider, fdEntry.fileId, fdEntry.recordId, path, offset, size, buf,
+        fdEntry.fileSize);
 }
 
 int PasteboardFuseManager::ReleaseByPath(const HandlerContext &ctx, const std::string &path,

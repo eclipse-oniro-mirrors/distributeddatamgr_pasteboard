@@ -483,10 +483,19 @@ private:
         napi_status status = napi_get_typedarray_info(env, value, &type, &length, &bytes, &buffer, &offset);
         if (status == napi_ok && type == napi_uint8_array) {
             size_t maxLen = static_cast<size_t>(ctx->length);
-            size_t copyLen = std::min(length, maxLen);
-            if (copyLen > 0 && bytes != nullptr) {
+            if (length > maxLen) {
+                // Over-read: reject instead of silently truncating, mirroring the
+                // C-API CapiFuseGetter guard so all bindings behave the same.
+                PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI,
+                    "onRead result longer than requested, requested:%{public}d, got:%{public}zu", ctx->length,
+                    length);
+                ctx->result = static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
+                SignalDone(ctx);
+                return;
+            }
+            if (length > 0 && bytes != nullptr) {
                 auto *begin = reinterpret_cast<uint8_t *>(bytes);
-                ctx->data.assign(begin, begin + copyLen);
+                ctx->data.assign(begin, begin + length);
             }
             ctx->result = ERR_OK;
         } else {
@@ -497,10 +506,17 @@ private:
                 size_t bufLen = 0;
                 napi_get_arraybuffer_info(env, value, &bufData, &bufLen);
                 size_t maxLen = static_cast<size_t>(ctx->length);
-                size_t copyLen = std::min(bufLen, maxLen);
-                if (copyLen > 0 && bufData != nullptr) {
+                if (bufLen > maxLen) {
+                    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI,
+                        "onRead result longer than requested, requested:%{public}d, got:%{public}zu", ctx->length,
+                        bufLen);
+                    ctx->result = static_cast<int32_t>(PasteboardError::INVALID_RETURN_VALUE_ERROR);
+                    SignalDone(ctx);
+                    return;
+                }
+                if (bufLen > 0 && bufData != nullptr) {
                     ctx->data.assign(reinterpret_cast<uint8_t *>(bufData),
-                                     reinterpret_cast<uint8_t *>(bufData) + copyLen);
+                                     reinterpret_cast<uint8_t *>(bufData) + bufLen);
                 }
                 ctx->result = ERR_OK;
             }
@@ -782,6 +798,8 @@ static bool ParseVirtualDirectory(napi_env env, napi_value obj, FuseNode &entry,
     uint32_t length = 0;
     napi_get_array_length(env, subItems, &length);
     if (length > MAX_VIRTUAL_FILE_COUNT - itemCount) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file count exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file count exceeds limit");
         return false;
     }
     entry.children.reserve(length);
@@ -800,7 +818,14 @@ static bool ParseVirtualDirectory(napi_env env, napi_value obj, FuseNode &entry,
 static bool ParseVirtualItem(napi_env env, napi_value obj, FuseNode &entry,
     uint32_t depth, uint32_t &itemCount)
 {
-    if (depth > MAX_VIRTUAL_FILE_DEPTH || itemCount >= MAX_VIRTUAL_FILE_COUNT) {
+    if (depth > MAX_VIRTUAL_FILE_DEPTH) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file tree depth exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file tree depth exceeds limit");
+        return false;
+    }
+    if (itemCount >= MAX_VIRTUAL_FILE_COUNT) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "virtual file count exceeds limit");
+        napi_throw_error(env, "401", "Parameter error: virtual file count exceeds limit");
         return false;
     }
     ++itemCount;
@@ -918,6 +943,19 @@ static bool BuildVirtualFileEntry(napi_env env, const VirtualFileCallbacks &call
     if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
         return false;
     }
+    // Only the duplicate checks are wired here: the other VirtualTreeError kinds
+    // are already enforced (or deliberately left silent) by ParseVirtualItem.
+    auto treeError = ValidateVirtualFileTree(rootEntry);
+    if (treeError == VirtualTreeError::FILE_ID_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileId is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileId is duplicated");
+        return false;
+    }
+    if (treeError == VirtualTreeError::FILE_NAME_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileName is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileName is duplicated");
+        return false;
+    }
     // size is optional when onStat is provided (returned at runtime through the callback).
     napi_valuetype onStatType = napi_undefined;
     napi_typeof(env, callbacks.onStat, &onStatType);
@@ -985,6 +1023,17 @@ static napi_value CreateVirtualFileData(napi_env env, const std::string &mimeTyp
     FuseNode rootEntry;
     uint32_t itemCount = 0;
     if (!ParseVirtualItem(env, callbacks.itemInfo, rootEntry, 0, itemCount)) {
+        return nullptr;
+    }
+    auto treeError = ValidateVirtualFileTree(rootEntry);
+    if (treeError == VirtualTreeError::FILE_ID_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileId is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileId is duplicated");
+        return nullptr;
+    }
+    if (treeError == VirtualTreeError::FILE_NAME_DUP) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_NAPI, "fileName is duplicated");
+        napi_throw_error(env, "401", "Parameter error: fileName is duplicated");
         return nullptr;
     }
     // size is optional when onStat is provided (returned at runtime through the callback).

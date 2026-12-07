@@ -61,10 +61,65 @@ ohos_unittest("PasteboardNdkTest") {
   external_deps = common_external_deps
 }
 
+# Compiles the production NDK virtual-file TU into the test binary (single-TU
+# inclusion from pasteboard_virtual_file_capi_test.cpp) so the anonymous-namespace
+# CapiFuseGetter can be constructed directly. Must NOT link libpasteboard, or the
+# OH_Pasteboard_* symbols would be duplicated.
+ohos_unittest("PasteboardNdkVirtualFileTest") {
+  module_out_path = module_output_path
+
+  include_dirs = [
+    "${pasteboard_interfaces_path}/ndk/include",
+    "${pasteboard_framework_path}/innerkits/include",
+    "${pasteboard_interfaces_path}/kits/napi/include",
+    "${pasteboard_framework_path}/framework/include",
+    "${pasteboard_service_path}/core/include",
+    "${pasteboard_utils_path}/native/include",
+  ]
+
+  sources = [ "pasteboard_virtual_file_capi_test.cpp" ]
+
+  configs = [ ":module_private_config" ]
+
+  cflags_cc = [ "-D_FORTIFY_SOURCE=2" ]
+
+  defines = [ "API_EXPORT=__attribute__((visibility (\"default\")))" ]
+
+  deps = [
+    "${pasteboard_framework_path}:pasteboard_framework",
+    "${pasteboard_innerkits_path}:pasteboard_client",
+    "${pasteboard_innerkits_path}:pasteboard_data",
+  ]
+
+  external_deps = [
+    "ability_base:base",
+    "ability_base:want",
+    "ability_runtime:ability_manager",
+    "c_utils:utils",
+    "ffrt:libffrt",
+    "hilog:libhilog",
+    "ipc:ipc_single",
+    "image_framework:image",
+    "udmf:libudmf",
+    "udmf:udmf_client",
+  ]
+
+  if (pasteboard_api_metrics_enabled) {
+    external_deps += [ "api_metrics:histogrammanager" ]
+    defines += [ "PASTEBOARD_API_METRICS_ENABLED" ]
+  }
+
+  part_name = "pasteboard"
+  subsystem_name = "distributeddatamgr"
+}
+
 ###############################################################################
 group("unittest") {
   testonly = true
 
-  deps = [ ":PasteboardNdkTest" ]
+  deps = [
+    ":PasteboardNdkTest",
+    ":PasteboardNdkVirtualFileTest",
+  ]
 }
 ###############################################################################

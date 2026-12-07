@@ -17,6 +17,7 @@
 #define PASTEBOARD_FUSE_MANAGER_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -97,6 +98,9 @@ private:
     void CleanupCopyAppLocked(int32_t userId);
     bool CleanupPasteAppLocked(pid_t pid, int32_t userId);
     void CleanupLocked(int32_t userId);
+    // Best-effort, called outside mutex_ (OnCancel is a synchronous IPC).
+    static void NotifyProviderCancel(const sptr<IPasteboardFuseGetter> &provider,
+        const std::vector<FuseNode> &rootNodes);
     bool CheckAuthorizationLocked(int32_t userId, uid_t callerUid);
     std::shared_ptr<FileInfo> GetFileInfoLocked(int32_t userId, uint32_t dataId,
         uint32_t recordId, const std::string &fileName);
@@ -104,8 +108,15 @@ private:
         const std::string &filePath) const;
     static void FillFuseOps(struct fuse_lowlevel_ops &ops);
     int32_t CreateFuseSessionLocked(int32_t userId, const std::string &mountPath, int32_t fuseFd);
+    static size_t ClampExpectedReadSize(off_t offset, size_t size, int64_t fileSize);
+    static int32_t OnReadWithAttempts(const sptr<IPasteboardFuseGetter> &provider, uint32_t recordId,
+        const std::string &fileId, off_t offset, int32_t length, std::vector<uint8_t> &part,
+        const std::chrono::steady_clock::time_point &deadline);
+    static int ValidateReadPart(const std::vector<uint8_t> &part, int32_t remaining, int64_t fileSize,
+        const std::string &path, off_t partOffset);
     static int InvokeOnReadWithRetry(PasteboardFuseManager *self, const sptr<IPasteboardFuseGetter> &provider,
-        const std::string &fileId, uint32_t recordId, const std::string &path, off_t offset, size_t size, char *buf);
+        const std::string &fileId, uint32_t recordId, const std::string &path, off_t offset, size_t size, char *buf,
+        int64_t fileSize);
     static int ParsePath(const char *path, uint32_t &dataId, uint32_t &recordId, std::string &fileName);
     static bool ParseNumericSegment(const char *begin, size_t len, uint32_t &value);
     std::string GetMountPath(int32_t userId);
@@ -203,6 +214,9 @@ private:
     static constexpr uint64_t DECIMAL_BASE = 10;
     static constexpr int32_t MAX_READ_RETRIES = 2;
     static constexpr int32_t READ_RETRY_DELAY_MS = 50;
+    // Total wall-clock budget for one FUSE read (fill-up included), aligned with
+    // the UDMF fuse controller's 30s block-load timeout.
+    static constexpr int64_t FUSE_READ_TOTAL_TIMEOUT_MS = 30000;
     static constexpr int32_t MAX_READDIR_SIZE = 64 * 1024;
     static constexpr int32_t FUSE_DIR_MODE = 0755;
     static constexpr int32_t FUSE_FILE_MODE = 0444;
@@ -244,10 +258,14 @@ private:
         std::string fileId;
         uint32_t recordId = 0;
         int32_t type = 0;
+        // Captured at open time; -1 means the size is unknown until OnStat runs.
+        int64_t fileSize = -1;
     };
     std::map<int32_t, FdEntry> fdMap_;
     std::counting_semaphore<SEMAPHORE_MAX_COUNT> readSemaphore_{ SEMAPHORE_MAX_COUNT };
     std::counting_semaphore<SEMAPHORE_MAX_COUNT> statSemaphore_{ SEMAPHORE_MAX_COUNT };
+    // Per-read fill-up budget; overridable in tests.
+    std::chrono::milliseconds readDeadline_{ FUSE_READ_TOTAL_TIMEOUT_MS };
     std::atomic<int32_t> nextFd_{ FUSE_INIT_FD };
 };
 } // namespace MiscServices

@@ -12,86 +12,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "pasteboard_fuse_manager_mock_test_common.h"
 
-#include <gtest/gtest.h>
-#include <gmock/gmock.h>
-#include <atomic>
-#include <cerrno>
-#include <chrono>
-#include <cstring>
-#include <memory>
-#include <thread>
-#include <utility>
-#include <vector>
-
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <sys/socket.h>
-#include <sys/uio.h>
-#include <unistd.h>
-
-#include "fuse_api_mock.h"
-#include "fuse_mount_api_mock.h"
-#include "ipasteboard_fuse_getter.h"
-#include "iremote_object.h"
-#include "pasteboard_error.h"
-#include "pasteboard_fuse_manager.h"
-
-using namespace testing;
-using namespace testing::ext;
-using namespace OHOS::MiscServices;
-
-constexpr int32_t TEST_USER_ID = 100;
-constexpr int32_t OTHER_USER_ID = 200;
-constexpr int32_t TEST_PID = 1234;
-constexpr int32_t UNAUTHORIZED_PID = 9999;
-constexpr uint32_t TEST_DATA_ID = 1;
-constexpr uint32_t TEST_RECORD_ID = 10;
-const std::string TEST_FILE_ID = "file_001";
-const std::string TEST_FILE_NAME = "test.txt";
-constexpr int32_t PARK_INTERVAL_MS = 10;
-
-class MockFuseGetter : public IPasteboardFuseGetter {
-public:
-    OHOS::sptr<OHOS::IRemoteObject> AsObject() override { return nullptr; }
-    int32_t OnRead(uint32_t recordId, const std::string &id, int64_t offset, int32_t length,
-        std::vector<uint8_t> &data) override
-    {
-        lastLength_ = length;
-        if (readFailRemaining_ > 0) {
-            --readFailRemaining_;
-            return -1;
-        }
-        data = readData_;
-        return readRet_;
-    }
-    int32_t OnStat(uint32_t recordId, const std::string &id, FuseFileStat &stat) override
-    {
-        if (statFailRemaining_ > 0) {
-            --statFailRemaining_;
-            return -1;
-        }
-        stat = stat_;
-        return statRet_;
-    }
-    int32_t OnCancel(uint32_t recordId, const std::vector<std::string> &idList) override
-    {
-        cancelCalled_ = true;
-        return cancelRet_;
-    }
-
-    std::vector<uint8_t> readData_{1, 2, 3, 4, 5};
-    int32_t readRet_ = 0;
-    FuseFileStat stat_{};
-    int32_t statRet_ = 0;
-    int32_t cancelRet_ = 0;
-    bool cancelCalled_ = false;
-    // Transient-failure knobs: while positive, the next N calls fail with -1
-    // before falling back to the regular return values.
-    int32_t readFailRemaining_ = 0;
-    int32_t statFailRemaining_ = 0;
-    int32_t lastLength_ = 0;
-};
+namespace {
 
 // Callback signature matches fuse_fill_dir_t; parameter names follow libfuse conventions.
 // NOLINTNEXTLINE
@@ -102,7 +25,6 @@ static int TestFiller(void *buf, const char *name, const struct stat *stbuf, off
 
 // Filler that counts delivered entries so readdir tests can assert the entry list size.
 // NOLINTNEXTLINE
-static int g_testFillerCount = 0;
 static int CountingFiller(void *buf, const char *name, const struct stat *stbuf, off_t off,
     enum fuse_fill_dir_flags flags)
 {
@@ -110,130 +32,7 @@ static int CountingFiller(void *buf, const char *name, const struct stat *stbuf,
     return 0;
 }
 
-namespace {
-
-class PasteboardFuseManagerTest : public testing::Test {
-public:
-    static void SetUpTestCase(void);
-    static void TearDownTestCase(void);
-    void SetUp(void);
-    void TearDown(void);
-
-protected:
-    NiceMock<FuseMountApiMock> *mountMock_ = nullptr;
-    NiceMock<FuseApiMock> *fuseMock_ = nullptr;
-    PasteboardFuseManager *fuse_ = nullptr;
-    PasteboardFuseManager::SessionContext sessionCtx_{};
-    struct fuse_ctx reqCtx_{};
-
-    void SetupAuthorizedContext(int32_t pid);
-    void SetupUnauthorizedContext();
-    void ExpectLiveSessionLoop(void **userdata, const std::shared_ptr<std::atomic<bool>> &releaseFlag);
-    void SetupLowlevelRequest(pid_t pid, uid_t uid, bool authorized);
-    void RegisterInode(uint64_t ino, const std::string &path);
-};
-
-void PasteboardFuseManagerTest::SetUpTestCase(void) {}
-void PasteboardFuseManagerTest::TearDownTestCase(void) {}
-
-void PasteboardFuseManagerTest::SetUp(void)
-{
-    mountMock_ = new NiceMock<FuseMountApiMock>();
-    fuseMock_ = new NiceMock<FuseApiMock>();
-    fuse_ = new PasteboardFuseManager();
-    sessionCtx_ = { fuse_, TEST_USER_ID };
-    g_testFillerCount = 0;
-}
-
-void PasteboardFuseManagerTest::TearDown(void)
-{
-    SetFuseEventfdFailCount(0);
-    delete std::exchange(fuse_, nullptr);
-    delete std::exchange(fuseMock_, nullptr);
-    delete std::exchange(mountMock_, nullptr);
-}
-
-void PasteboardFuseManagerTest::SetupAuthorizedContext(int32_t pid)
-{
-    fuseMock_->mockContext_.pid = pid;
-    fuseMock_->mockContext_.uid = static_cast<uid_t>(pid);
-    fuseMock_->mockContext_.private_data = &sessionCtx_;
-    fuse_->authorizedPastePids_[TEST_USER_ID][pid] = static_cast<uid_t>(pid);
-    fuse_->authorizedPasteUids_[TEST_USER_ID].insert(static_cast<uid_t>(pid));
-    EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(&fuseMock_->mockContext_));
-}
-
-void PasteboardFuseManagerTest::SetupUnauthorizedContext()
-{
-    fuseMock_->mockContext_.pid = UNAUTHORIZED_PID;
-    fuseMock_->mockContext_.uid = static_cast<uid_t>(UNAUTHORIZED_PID);
-    fuseMock_->mockContext_.private_data = &sessionCtx_;
-    EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(&fuseMock_->mockContext_));
-}
-
-void PasteboardFuseManagerTest::ExpectLiveSessionLoop(
-    void **userdata, const std::shared_ptr<std::atomic<bool>> &releaseFlag)
-{
-    EXPECT_CALL(*fuseMock_, fuse_session_new(_, _, _, _))
-        .WillOnce(Invoke([userdata](struct fuse_args *, const struct fuse_lowlevel_ops *, size_t,
-            void *sessionUserdata) {
-            *userdata = sessionUserdata;
-            return reinterpret_cast<struct fuse_session *>(0x11);
-        }));
-    EXPECT_CALL(*fuseMock_, fuse_loop_cfg_create())
-        .WillOnce(Return(reinterpret_cast<struct fuse_loop_config *>(0x22)));
-    EXPECT_CALL(*fuseMock_, fuse_session_loop_mt(_, _))
-        .WillOnce(Invoke([this, userdata, releaseFlag](struct fuse_session *, struct fuse_loop_config *) {
-            struct fuse_conn_info conn{};
-            PasteboardFuseManager::InitHandler(*userdata, &conn);
-            int wakeFd = -1;
-            {
-                std::lock_guard<std::mutex> lock(fuse_->mutex_);
-                auto wakeIt = fuse_->fuseSessions_.find(TEST_USER_ID);
-                if (wakeIt != fuse_->fuseSessions_.end()) {
-                    wakeFd = wakeIt->second.wakeFd;
-                }
-            }
-            while (!releaseFlag->load()) {
-                if (wakeFd < 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(PARK_INTERVAL_MS));
-                    continue;
-                }
-                struct pollfd wakePoll = { wakeFd, POLLIN, 0 };
-                int pollRet = poll(&wakePoll, 1, PARK_INTERVAL_MS);
-                if (pollRet > 0 && (wakePoll.revents & POLLIN) != 0) {
-                    uint64_t value = 0;
-                    (void)read(wakeFd, &value, sizeof(value));
-                    break;
-                }
-            }
-            return 0;
-        }));
-}
-
-void PasteboardFuseManagerTest::SetupLowlevelRequest(pid_t pid, uid_t uid, bool authorized)
-{
-    reqCtx_.pid = pid;
-    reqCtx_.uid = uid;
-    if (authorized) {
-        fuse_->authorizedPasteUids_[TEST_USER_ID].insert(uid);
-    }
-    EXPECT_CALL(*fuseMock_, fuse_req_userdata(_)).WillRepeatedly(Return(&sessionCtx_));
-    EXPECT_CALL(*fuseMock_, fuse_req_ctx(_)).WillRepeatedly(Return(&reqCtx_));
-}
-
-void PasteboardFuseManagerTest::RegisterInode(uint64_t ino, const std::string &path)
-{
-    auto &sess = fuse_->fuseSessions_[TEST_USER_ID];
-    sess.inodePaths[ino] = path;
-    sess.pathInodes[path] = ino;
-    if (sess.nextInode <= ino) {
-        sess.nextInode = ino + 1;
-    }
-}
-
 // ===== Lifecycle Tests =====
-
 /**
  * @tc.name: OnGetData_001
  * @tc.desc: should return error when fuse_session_new returns nullptr after mount success
@@ -357,6 +156,195 @@ HWTEST_F(PasteboardFuseManagerTest, OnAged_001, TestSize.Level1)
     fuse_->OnAged(TEST_USER_ID);
     EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
     EXPECT_EQ(fuse_->rootNodes_.count(TEST_USER_ID), 0u);
+}
+
+/**
+ * @tc.name: OnRemoveData_NotifiesCancel_001
+ * @tc.desc: should notify the live provider with all file ids of the record on OnRemoveData
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Keep a strong reference for the assertions below: the trigger erases the manager's
+    // sptr (CleanupLocked) and the detached notify worker releases its lambda copy when
+    // done, which would drop the refcount to zero and delete the mock otherwise.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+        {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+    ASSERT_EQ(getter->lastCancelIds_.size(), 2u);
+    EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
+    EXPECT_EQ(getter->lastCancelIds_[1], "file_002");
+}
+
+/**
+ * @tc.name: OnRemoveData_CancelNotBlocking_001
+ * @tc.desc: OnRemoveData must not block on a slow provider OnCancel; the notification runs on
+ *           a worker thread, otherwise a clearSync from the copy app itself deadlocks the
+ *           app's main thread on the synchronous round-trip
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_CancelNotBlocking_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Strong reference: the worker deletes the mock once its lambda copy is released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    constexpr int32_t SLOW_CANCEL_MS = 2000;
+    getter->onCancelSleepMs_ = SLOW_CANCEL_MS;
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+
+    auto begin = std::chrono::steady_clock::now();
+    fuse_->OnRemoveData(TEST_USER_ID);
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - begin).count();
+    EXPECT_LT(elapsedMs, SLOW_CANCEL_MS / 2);
+
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+}
+
+/**
+ * @tc.name: OnAged_NotifiesCancel_001
+ * @tc.desc: should notify the live provider with all file ids of the record on OnAged
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAged_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnAged(TEST_USER_ID);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+    ASSERT_EQ(getter->lastCancelIds_.size(), 1u);
+    EXPECT_EQ(getter->lastCancelIds_[0], "file_001");
+}
+
+/**
+ * @tc.name: OnAppExit_CopyApp_NotifiesCancel_001
+ * @tc.desc: should notify the live provider when the copy app (copier pid) exits
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_CopyApp_NotifiesCancel_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnAppExit(TEST_PID, TEST_USER_ID);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 1));
+    EXPECT_EQ(getter->cancelCount_.load(), 1);
+    EXPECT_EQ(getter->lastCancelRecordId_, TEST_RECORD_ID);
+}
+
+/**
+ * @tc.name: OnAppExit_PasteApp_DoesNotNotify_001
+ * @tc.desc: should not notify the provider when a paste app (non-copier) exits
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnAppExit_PasteApp_DoesNotNotify_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->authorizedPastePids_[TEST_USER_ID][TEST_PID + 1] = static_cast<uid_t>(TEST_PID);
+    fuse_->OnAppExit(TEST_PID + 1, TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+}
+
+/**
+ * @tc.name: OnProviderDied_DoesNotNotify_001
+ * @tc.desc: should not attempt OnCancel when the provider is already dead
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnProviderDied_DoesNotNotify_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnProviderDied(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+    EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
+}
+
+/**
+ * @tc.name: OnRemoveData_CancelGrouping_001
+ * @tc.desc: should call OnCancel once per record with that record's file ids only
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_CancelGrouping_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    // Strong reference: the mock is deleted once the manager's and the notify worker's
+    // sptr copies are both released.
+    const OHOS::sptr<IPasteboardFuseGetter> holder(getter);
+    std::vector<FuseNode> infos = {
+        {"file_001", "a.txt", 0, 1024, 0, TEST_RECORD_ID, {}},
+        {"file_002", "b.txt", 0, 512, 0, TEST_RECORD_ID + 1, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_TRUE(WaitForCancelCalls(*getter, 2));
+    EXPECT_EQ(getter->cancelCount_.load(), 2);
+    ASSERT_EQ(getter->cancelCalls_.size(), 2u);
+    EXPECT_EQ(getter->cancelCalls_[0].first, TEST_RECORD_ID);
+    ASSERT_EQ(getter->cancelCalls_[0].second.size(), 1u);
+    EXPECT_EQ(getter->cancelCalls_[0].second[0], "file_001");
+    EXPECT_EQ(getter->cancelCalls_[1].first, TEST_RECORD_ID + 1);
+    ASSERT_EQ(getter->cancelCalls_[1].second.size(), 1u);
+    EXPECT_EQ(getter->cancelCalls_[1].second[0], "file_002");
+}
+
+/**
+ * @tc.name: OnRemoveData_NoFiles_NoCall_001
+ * @tc.desc: should not call OnCancel when the tree contains directories only
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NoFiles_NoCall_001, TestSize.Level1)
+{
+    auto *getter = new MockFuseGetter();
+    std::vector<FuseNode> infos = {
+        {"", "root_dir", 1, -1, 0, TEST_RECORD_ID, {}},
+    };
+    fuse_->SetProvider(TEST_USER_ID, getter, TEST_DATA_ID, infos, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_EQ(getter->cancelCount_, 0);
+}
+
+/**
+ * @tc.name: OnRemoveData_NullProvider_NoCrash_001
+ * @tc.desc: should not crash when there is no provider on OnRemoveData
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardFuseManagerTest, OnRemoveData_NullProvider_NoCrash_001, TestSize.Level1)
+{
+    fuse_->SetProvider(TEST_USER_ID, nullptr, TEST_DATA_ID, {}, TEST_PID);
+    fuse_->OnRemoveData(TEST_USER_ID);
+    EXPECT_FALSE(fuse_->HasProvider(TEST_USER_ID));
 }
 
 // ===== CheckAuthorization Tests (AC-04.1, AC-04.2) =====
@@ -545,98 +533,7 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_Success_001, TestSize.Level1)
 }
 
 // ===== ReadHandler Tests (AC-04.5, AC-04.2, EX-03, EX-05) =====
-
-/**
- * @tc.name: ReadHandler_Unauthorized_001
- * @tc.desc: should return -EACCES when unauthorized access (AC-04.2)
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_Unauthorized_001, TestSize.Level1)
-{
-    SetupUnauthorizedContext();
-    struct fuse_file_info fi{};
-    char buf[1024];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
-    EXPECT_EQ(ret, -EACCES);
-}
-
-/**
- * @tc.name: ReadHandler_InvalidFd_001
- * @tc.desc: should return -ENOENT when fd is not in fdMap
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_InvalidFd_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    struct fuse_file_info fi{};
-    fi.fh = 9999;
-    char buf[1024];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
-    EXPECT_EQ(ret, -ENOENT);
-}
-
-/**
- * @tc.name: ReadHandler_NullProvider_001
- * @tc.desc: should return -EIO when provider is null (EX-03)
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_NullProvider_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0};
-    struct fuse_file_info fi{};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[1024];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
-    EXPECT_EQ(ret, -EIO);
-}
-
-/**
- * @tc.name: ReadHandler_ProviderError_001
- * @tc.desc: should return -EIO when OnRead callback returns error (EX-03)
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_ProviderError_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    getter->readRet_ = -1;
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0};
-    struct fuse_file_info fi{};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[1024];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
-    EXPECT_EQ(ret, -EIO);
-}
-
-/**
- * @tc.name: ReadHandler_Success_001
- * @tc.desc: should return data bytes and copy data to buf when OnRead succeeds (AC-04.5)
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_Success_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    getter->readData_ = {10, 20, 30};
-    getter->readRet_ = 0;
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0};
-    struct fuse_file_info fi{};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[1024] = {0};
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
-    EXPECT_EQ(ret, 3);
-    EXPECT_EQ(buf[0], 10);
-    EXPECT_EQ(buf[1], 20);
-    EXPECT_EQ(buf[2], 30);
-}
-
-// ===== ReleaseHandler Tests (AC-04.6) =====
+// (moved to pasteboard_fuse_manager_read_mock_test.cpp)
 
 /**
  * @tc.name: ReleaseHandler_Success_001
@@ -754,20 +651,6 @@ HWTEST_F(PasteboardFuseManagerTest, OpenHandler_NullContext_001, TestSize.Level1
     EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(nullptr));
     struct fuse_file_info fi{};
     int ret = PasteboardFuseManager::OpenHandler("/test", &fi);
-    EXPECT_EQ(ret, -EACCES);
-}
-
-/**
- * @tc.name: ReadHandler_NullContext_001
- * @tc.desc: should return -EACCES when fuse_get_context returns nullptr
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_NullContext_001, TestSize.Level1)
-{
-    EXPECT_CALL(*fuseMock_, fuse_get_context()).WillRepeatedly(Return(nullptr));
-    struct fuse_file_info fi{};
-    char buf[1024];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 1024, 0, &fi);
     EXPECT_EQ(ret, -EACCES);
 }
 
@@ -1475,27 +1358,7 @@ HWTEST_F(PasteboardFuseManagerTest, StopSessionLoop_WaitsForConcurrentMount_001,
 }
 
 // ===== ReadHandler Zero-Size Branch =====
-
-/**
- * @tc.name: ReadHandler_ZeroSize_001
- * @tc.desc: should return 0 immediately when requested read size is 0
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_ZeroSize_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = {static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0};
-    struct fuse_file_info fi{};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[16];
-    int ret = PasteboardFuseManager::ReadHandler("/test", buf, 0, 0, &fi);
-    EXPECT_EQ(ret, 0);
-}
-
-// ===== GetFileInfoLocked NotFound and NoUser Branch =====
+// (moved to pasteboard_fuse_manager_read_mock_test.cpp)
 
 /**
  * @tc.name: GetFileInfo_NoUser_001
@@ -2364,89 +2227,6 @@ HWTEST_F(PasteboardFuseManagerTest, StatHandler_DynamicStatRetry_001, TestSize.L
     EXPECT_EQ(PasteboardFuseManager::StatHandler(path.c_str(), &stbuf, nullptr), 0);
     EXPECT_EQ(stbuf.st_size, 2048); // refreshed from OnStat
 }
-
-/**
- * @tc.name: ReadHandler_FdEntryIsDir_001
- * @tc.desc: ReadByPath should return -EISDIR when the fd entry was opened for a directory
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_FdEntryIsDir_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = { static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, TEST_RECORD_ID, 1 };
-    struct fuse_file_info fi = {};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[16] = { 0 };
-    EXPECT_EQ(PasteboardFuseManager::ReadHandler("/test", buf, sizeof(buf), 0, &fi), -EISDIR);
-}
-
-/**
- * @tc.name: ReadHandler_ReadSizeClamp_001
- * @tc.desc: InvokeOnReadWithRetry should clamp the requested length to MAX_READ_SIZE before
- *           calling the provider
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_ReadSizeClamp_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = { static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0 };
-    struct fuse_file_info fi = {};
-    fi.fh = static_cast<uint64_t>(fd);
-    std::vector<char> buf(MAX_READ_SIZE + 1, 0);
-    EXPECT_EQ(PasteboardFuseManager::ReadHandler("/test", buf.data(), buf.size(), 0, &fi), 5);
-    EXPECT_EQ(getter->lastLength_, MAX_READ_SIZE);
-}
-
-/**
- * @tc.name: ReadHandler_DataTruncatedToSize_001
- * @tc.desc: InvokeOnReadWithRetry should copy only min(provider data size, requested size) bytes
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_DataTruncatedToSize_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    getter->readData_ = { 10, 20, 30, 40, 50 };
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = { static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0 };
-    struct fuse_file_info fi = {};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[3] = { 0 };
-    EXPECT_EQ(PasteboardFuseManager::ReadHandler("/test", buf, sizeof(buf), 0, &fi), 3);
-    EXPECT_EQ(buf[0], 10);
-    EXPECT_EQ(buf[1], 20);
-    EXPECT_EQ(buf[2], 30);
-}
-
-/**
- * @tc.name: ReadHandler_RetrySuccess_001
- * @tc.desc: InvokeOnReadWithRetry should retry OnRead after a transient failure and succeed
- * @tc.type: FUNC
- */
-HWTEST_F(PasteboardFuseManagerTest, ReadHandler_RetrySuccess_001, TestSize.Level1)
-{
-    SetupAuthorizedContext(TEST_PID);
-    auto *getter = new MockFuseGetter();
-    getter->readFailRemaining_ = 1;
-    getter->readData_ = { 10, 20, 30 };
-    fuse_->providers_[TEST_USER_ID] = getter;
-    int fd = fuse_->nextFd_++;
-    fuse_->fdMap_[fd] = { static_cast<pid_t>(TEST_PID), TEST_USER_ID, TEST_FILE_ID, 0, 0 };
-    struct fuse_file_info fi = {};
-    fi.fh = static_cast<uint64_t>(fd);
-    char buf[16] = { 0 };
-    EXPECT_EQ(PasteboardFuseManager::ReadHandler("/test", buf, sizeof(buf), 0, &fi), 3);
-    EXPECT_EQ(buf[0], 10);
-    EXPECT_EQ(buf[1], 20);
-    EXPECT_EQ(buf[2], 30);
-}
-
-// ===== Cleanup Branches =====
 
 /**
  * @tc.name: Cleanup_KeepsOtherUserFd_001

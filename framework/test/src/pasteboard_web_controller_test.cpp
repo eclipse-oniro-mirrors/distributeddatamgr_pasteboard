@@ -1375,6 +1375,78 @@ HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_PasteData_005, TestSize.L
 }
 
 /**
+ * @tc.name: RemoveInvalidUri_PasteData_VirtualFile_001.
+ * @tc.desc: cross-app paste keeps the service-generated virtual-file fuse uri.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_PasteData_VirtualFile_001, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_PasteData_VirtualFile_001 start");
+    constexpr const char *fuseUri = "file:///data/service/el2/clipboard_fuse/files/10/1/virtual.txt";
+    auto controller = PasteboardWebController::GetInstance();
+    PasteData pasteData;
+    pasteData.SetLocalPasteFlag(false);
+    // Mirrors a virtual-file record after PasteboardService::HandleVirtualFile: the
+    // general.virtual-file entry carries the generated fuse uri in its object value.
+    PasteDataRecord::Builder builder(MIMETYPE_TEXT_URI);
+    auto record = builder.Build();
+    auto obj = std::make_shared<Object>();
+    obj->value_["id"] = std::string("fileId_1");
+    obj->value_["name"] = std::string("virtual.txt");
+    auto entry = std::make_shared<PasteDataEntry>();
+    entry->SetUtdId("general.virtual-file");
+    entry->SetMimeType(MIMETYPE_TEXT_URI);
+    entry->SetValue(obj);
+    record->AddEntry("general.virtual-file", entry);
+    record->SetUri(std::make_shared<OHOS::Uri>(fuseUri));
+    pasteData.AddRecord(record);
+
+    controller.RemoveInvalidUri(pasteData);
+    EXPECT_EQ(record->GetUriV0()->ToString(), fuseUri);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_PasteData_VirtualFile_001 end");
+}
+
+/**
+ * @tc.name: RemoveInvalidUri_PasteData_VirtualFile_002.
+ * @tc.desc: cross-app paste keeps the fuse uri but still strips other empty-authority file uris.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_PasteData_VirtualFile_002, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_PasteData_VirtualFile_002 start");
+    constexpr const char *fuseUri = "file:///data/service/el2/clipboard_fuse/files/11/2/virtual.txt";
+    auto controller = PasteboardWebController::GetInstance();
+    PasteData pasteData;
+    pasteData.SetLocalPasteFlag(false);
+    PasteDataRecord::Builder builder(MIMETYPE_TEXT_URI);
+    auto record = builder.Build();
+    auto obj = std::make_shared<Object>();
+    obj->value_["id"] = std::string("fileId_2");
+    obj->value_["name"] = std::string("virtual.png");
+    auto entry = std::make_shared<PasteDataEntry>();
+    entry->SetUtdId("general.virtual-file");
+    entry->SetMimeType(MIMETYPE_TEXT_URI);
+    entry->SetValue(obj);
+    record->AddEntry("general.virtual-file", entry);
+    record->SetUri(std::make_shared<OHOS::Uri>(fuseUri));
+    pasteData.AddRecord(record);
+
+    PasteDataRecord::Builder plainBuilder(MIMETYPE_TEXT_URI);
+    plainBuilder.SetUri(std::make_shared<OHOS::Uri>("file:///data/storage/el2/base/temp.png"));
+    auto plainRecord = plainBuilder.Build();
+    pasteData.AddRecord(plainRecord);
+
+    controller.RemoveInvalidUri(pasteData);
+    EXPECT_EQ(record->GetUriV0()->ToString(), fuseUri);
+    EXPECT_EQ(plainRecord->GetUriV0()->ToString(), "");
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_PasteData_VirtualFile_002 end");
+}
+
+/**
  * @tc.name: RemoveInvalidUri_Entry_001.
  * @tc.desc: entry.GetMimeType() != MIMETYPE_TEXT_URI, return false.
  * @tc.type: FUNC.
@@ -1440,6 +1512,61 @@ HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_Entry_004, TestSize.Level
     bool result = controller.RemoveInvalidUri(entry);
     EXPECT_FALSE(result);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_Entry_004 end");
+}
+
+/**
+ * @tc.name: RemoveInvalidUri_Entry_VirtualFile_001.
+ * @tc.desc: virtual-file entry keeps the service-generated fuse uri and is not invalid.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_Entry_VirtualFile_001, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_Entry_VirtualFile_001 start");
+    constexpr const char *fuseUri = "file:///data/service/el2/clipboard_fuse/files/12/3/virtual.txt";
+    auto controller = PasteboardWebController::GetInstance();
+    PasteDataEntry entry;
+    entry.SetUtdId("general.virtual-file");
+    entry.SetMimeType(MIMETYPE_TEXT_URI);
+    auto obj = std::make_shared<Object>();
+    obj->value_["id"] = std::string("fileId_3");
+    obj->value_["name"] = std::string("virtual.txt");
+    obj->value_[OHOS::UDMF::FILE_URI_PARAM] = std::string(fuseUri);
+    entry.SetValue(obj);
+
+    bool result = controller.RemoveInvalidUri(entry);
+    EXPECT_FALSE(result);
+    auto uri = entry.ConvertToUri();
+    ASSERT_NE(uri, nullptr);
+    EXPECT_EQ(uri->ToString(), fuseUri);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_Entry_VirtualFile_001 end");
+}
+
+/**
+ * @tc.name: RemoveInvalidUri_Entry_VirtualFile_002.
+ * @tc.desc: forged non-fuse empty-authority file uri in an object entry is still removed.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, RemoveInvalidUri_Entry_VirtualFile_002, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_Entry_VirtualFile_002 start");
+    auto controller = PasteboardWebController::GetInstance();
+    PasteDataEntry entry;
+    entry.SetUtdId("general.virtual-file");
+    entry.SetMimeType(MIMETYPE_TEXT_URI);
+    auto obj = std::make_shared<Object>();
+    obj->value_[OHOS::UDMF::FILE_URI_PARAM] = std::string("file:///data/storage/el2/base/haps/secret.txt");
+    entry.SetValue(obj);
+
+    bool result = controller.RemoveInvalidUri(entry);
+    EXPECT_TRUE(result);
+    auto uri = entry.ConvertToUri();
+    ASSERT_NE(uri, nullptr);
+    EXPECT_TRUE(uri->ToString().empty());
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "RemoveInvalidUri_Entry_VirtualFile_002 end");
 }
 
 /**
@@ -1542,6 +1669,41 @@ HWTEST_F(PasteboardWebControllerTest, IsValidUri_006, TestSize.Level1)
     bool result = controller.IsValidUri(uriPtr, true);
     EXPECT_FALSE(result);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsValidUri_006 end");
+}
+
+/**
+ * @tc.name: IsValidUri_VirtualFile_001.
+ * @tc.desc: virtual-file fuse uri is valid even without a uri permission grant.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, IsValidUri_VirtualFile_001, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsValidUri_VirtualFile_001 start");
+    auto controller = PasteboardWebController::GetInstance();
+    auto uriPtr = std::make_shared<OHOS::Uri>("file:///data/service/el2/clipboard_fuse/files/10/1/virtual.txt");
+    bool result = controller.IsValidUri(uriPtr, false);
+    EXPECT_TRUE(result);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsValidUri_VirtualFile_001 end");
+}
+
+/**
+ * @tc.name: IsValidUri_VirtualFile_002.
+ * @tc.desc: near-miss and non-empty-authority uris with the fuse path are still invalid.
+ * @tc.type: FUNC.
+ * @tc.require:
+ * @tc.author:
+ */
+HWTEST_F(PasteboardWebControllerTest, IsValidUri_VirtualFile_002, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsValidUri_VirtualFile_002 start");
+    auto controller = PasteboardWebController::GetInstance();
+    auto nearMiss = std::make_shared<OHOS::Uri>("file:///data/service/el2/clipboard_fuse_file/10/1/virtual.txt");
+    EXPECT_FALSE(controller.IsValidUri(nearMiss, true));
+    auto withAuthority = std::make_shared<OHOS::Uri>("file://docs/data/service/el2/clipboard_fuse/files/10/1/txt");
+    EXPECT_FALSE(controller.IsValidUri(withAuthority, false));
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT, "IsValidUri_VirtualFile_002 end");
 }
 
 /**
