@@ -36,6 +36,7 @@
 #include "pasteboard_client.h"
 #include "pasteboard_virtual_entry.h"
 #include "common/pasteboard_common_utils.h"
+#include "constant.h"
 #include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_js_err.h"
@@ -92,6 +93,36 @@ constexpr int32_t PROGRESS_MAX_PERCENT = 100;
 
 namespace {
 constexpr uint32_t SYNC_TIMEOUT = 3500;
+
+// A virtualFile value is only accepted by the text/uri strategy; every other mimeType is
+// rejected with 401 before the strategy dispatch.
+static bool IsVirtualFileMismatch(const std::string &mimeType, const PasteboardTaihe::ValueType &value)
+{
+    if (!value.holds_virtualFile() || mimeType == MIMETYPE_TEXT_URI) {
+        return false;
+    }
+    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "virtualFile value requires text/uri mimeType");
+    taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+        "Parameter error. The mimeType of a virtualFile value must be text/uri.");
+    return true;
+}
+
+// Per-entry gate for the record-form createData map: mimeType validity plus the virtualFile
+// pairing rule. Returns true (business error already set) when the pair must be rejected.
+static bool IsMapEntryInvalid(const std::string &mimeType, const PasteboardTaihe::ValueType &value)
+{
+    if (mimeType.empty()) {
+        taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+            "Parameter error. mimeType cannot be empty.");
+        return true;
+    }
+    if (mimeType.size() > MIMETYPE_MAX_SIZE) {
+        taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
+            "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
+        return true;
+    }
+    return IsVirtualFileMismatch(mimeType, value);
+}
 
 class PasteDataRecordImpl {
 public:
@@ -232,6 +263,9 @@ public:
                 "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
             return;
         }
+        if (IsVirtualFileMismatch(mimeType, value)) {
+            return;
+        }
         auto strategy = StrategyFactory::CreateStrategyForEntry(mimeType);
         if (strategy == nullptr) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_JS_ANI, "Create strategy for entry failed");
@@ -341,6 +375,9 @@ public:
         if (mimeTypeStr.size() > MIMETYPE_MAX_SIZE) {
             taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
                 "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
+            return;
+        }
+        if (IsVirtualFileMismatch(mimeTypeStr, value)) {
             return;
         }
         auto strategy = StrategyFactory::CreateStrategyForRecord(value, mimeTypeStr);
@@ -1266,6 +1303,9 @@ PasteboardTaihe::PasteData CreateDataByValue(
             "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
         return data;
     }
+    if (IsVirtualFileMismatch(mimeTypeStr, value)) {
+        return data;
+    }
     std::shared_ptr<PasteData> pasteData;
     auto strategy = StrategyFactory::CreateStrategyForData(mimeTypeStr);
     if (strategy == nullptr) {
@@ -1295,14 +1335,7 @@ PasteboardTaihe::PasteData CreateDataByRecord(
     std::string primaryMimeType = "";
     for (const auto &item : typeValueMap) {
         std::string mimeTypeStr = std::string(item.first);
-        if (mimeTypeStr.empty()) {
-            taihe::set_business_error(
-                static_cast<int>(JSErrorCode::INVALID_PARAMETERS), "Parameter error. mimeType cannot be empty.");
-            return pasteDataTH;
-        }
-        if (mimeTypeStr.size() > MIMETYPE_MAX_SIZE) {
-            taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
-                "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
+        if (IsMapEntryInvalid(mimeTypeStr, item.second)) {
             return pasteDataTH;
         }
         if (primaryMimeType.empty()) {
@@ -1415,6 +1448,9 @@ ohos::pasteboard::pasteboard::PasteDataRecord CreateRecord(
     if (mimeTypeStr.size() > MIMETYPE_MAX_SIZE) {
         taihe::set_business_error(static_cast<int>(JSErrorCode::INVALID_PARAMETERS),
             "Parameter error. The length of mimeType cannot be greater than 1024 bytes.");
+        return record;
+    }
+    if (IsVirtualFileMismatch(mimeTypeStr, value)) {
         return record;
     }
     auto strategy = StrategyFactory::CreateStrategyForData(mimeTypeStr);
