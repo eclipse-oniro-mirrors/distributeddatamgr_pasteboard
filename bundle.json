@@ -24,7 +24,8 @@
         "pasteboard_api_metrics_enabled",
         "pasteboard_cockpit_platform_enabled",
         "pasteboard_security_guard_enabled",
-        "pasteboard_distributed_clip_enabled"
+        "pasteboard_distributed_clip_enabled",
+        "pasteboard_qemu_enabled"
       ],
       "adapted_system_type": [
         "standard"

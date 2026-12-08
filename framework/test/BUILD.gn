@@ -900,7 +900,6 @@ group("unittest") {
     ":PasteboardClientProxyMockTest",
     ":PasteboardCommonUtilsTest",
     ":PasteboardDevProfileTest",
-    ":PasteboardDisposableClientTest",
     ":PasteboardFrameworkMockTest",
     ":PasteboardFrameworkTest",
     ":PasteboardImgExtractorMockTest",
@@ -911,4 +910,7 @@ group("unittest") {
     ":TLVUtilsTest",
     ":TLVWriteableTest",
   ]
+  if (!pasteboard_qemu_enabled) {
+    deps += [ ":PasteboardDisposableClientTest" ]
+  }
 }

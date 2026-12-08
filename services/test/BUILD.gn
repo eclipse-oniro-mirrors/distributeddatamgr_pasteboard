@@ -2697,7 +2697,6 @@ group("unittest") {
     ":PasteboardEntryGetterStubTest",
     ":PasteboardFuseGetterClientTest",
     ":PasteboardFuseGetterProxyTest",
-    ":PasteboardFuseGetterStubTest",
     ":PasteboardFuseManagerMockTest",
     ":PasteboardHmlManagerTest",
     ":PasteboardLinkedListTest",
@@ -2705,10 +2704,15 @@ group("unittest") {
     ":PasteboardPatternTest",
     ":PasteboardServiceTest",
     ":PasteboardSecurityGuardMockTest",
-    ":PasteboardSubProfileSubscriberTest",
   ]
 
   if (pasteboard_dataclassification_enabled) {
     deps += [ ":SecurityLevelTest" ]
+  }
+  if (!pasteboard_qemu_enabled) {
+    deps += [
+      ":PasteboardFuseGetterStubTest",
+      ":PasteboardSubProfileSubscriberTest",
+    ]
   }
 }
