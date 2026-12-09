@@ -175,6 +175,10 @@ int OH_PasteboardObserver_SetData(OH_PasteboardObserver *observer, void *context
     // OnPasteboardChanged reads them under the same lock and increments refCount
     // before invoking the callback, so concurrent SetData is safe.
     std::lock_guard<std::mutex> lock(observer->mutex);
+    if (observer->destroyed.load(std::memory_order_acquire)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "observer is destroyed");
+        return ERR_INVALID_PARAMETER;
+    }
     observer->callback = callback;
     observer->context = context;
     observer->finalize = finalize;

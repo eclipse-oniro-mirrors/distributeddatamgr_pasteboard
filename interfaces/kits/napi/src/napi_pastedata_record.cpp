@@ -664,6 +664,7 @@ UDMF::ValueType PastedataRecordEntryGetterInstance::GetValueByType(const std::st
     entryGetterWork->entryGetter = shared_from_this();
     entryGetterWork->utdId = utdId;
     work->data = reinterpret_cast<void *>(entryGetterWork);
+    UDMF::ValueType result = std::monostate{};
     bool noNeedClean = false;
     {
         std::unique_lock<std::mutex> lock(entryGetterWork->mutex);
@@ -679,24 +680,26 @@ UDMF::ValueType PastedataRecordEntryGetterInstance::GetValueByType(const std::st
             work = nullptr;
             return std::monostate{};
         }
-        if (entryGetterWork->cv.wait_for(lock, std::chrono::seconds(ENTRY_GETTER_TIMEOUT),
-            [entryGetterWork] { return entryGetterWork->complete; }) && entryGetterWork->entryValue != nullptr) {
-            return *(entryGetterWork->entryValue);
-        }
-        if (!entryGetterWork->complete) {
+        bool completed = entryGetterWork->cv.wait_for(lock, std::chrono::seconds(ENTRY_GETTER_TIMEOUT),
+            [entryGetterWork] { return entryGetterWork->complete; });
+        if (completed || entryGetterWork->complete) {
+            if (entryGetterWork->entryValue != nullptr) {
+                result = *(entryGetterWork->entryValue);
+            }
+            noNeedClean = true;
+        } else if (!entryGetterWork->complete) {
             if (uv_cancel((uv_req_t*)work) != 0) {
                 entryGetterWork->clean = true;
             }
-            noNeedClean = true;
         }
     }
-    if (!noNeedClean) {
+    if (noNeedClean) {
         delete entryGetterWork;
         entryGetterWork = nullptr;
         delete work;
         work = nullptr;
     }
-    return std::monostate{};
+    return result;
 }
 
 UDMF::ValueType PastedataRecordEntryGetterInstance::PastedataRecordEntryGetterImpl::GetValueByType(
