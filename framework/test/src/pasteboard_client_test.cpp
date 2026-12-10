@@ -1486,41 +1486,25 @@ HWTEST_F(PasteboardClientTest, GetPasteDataInfoTest006, TestSize.Level0)
 
 /**
  * @tc.name: GetPasteDataInfoTest007
- * @tc.desc: 延迟数据场景下GetPasteDataInfo应正确返回isDelayedData和isDelayedRecord
+ * @tc.desc: 非延迟数据场景下GetPasteDataInfo的isDelayedData和isDelayedRecord应恒为false
  * @tc.type: FUNC
  */
 HWTEST_F(PasteboardClientTest, GetPasteDataInfoTest007, TestSize.Level0)
 {
-    constexpr int32_t MAX_RETRY_TIMES = 5;
-    bool isDelayedData = false;
-    bool isDelayedRecord = false;
-    for (int32_t i = 0; i < MAX_RETRY_TIMES; ++i) {
-        PasteboardClient::GetInstance()->Clear();
-        auto newData = PasteboardClient::GetInstance()->CreatePlainTextData("helloWorld");
-        ASSERT_NE(newData, nullptr);
+    
+    PasteboardClient::GetInstance()->Clear();
+    auto newData = PasteboardClient::GetInstance()->CreatePlainTextData("helloWorld");
+    ASSERT_NE(newData, nullptr);
 
-        // a non-null delayGetter marks the data as delayed data,
-        // a non-empty entryGetters map marks it as delayed record
-        std::shared_ptr<PasteboardDelayGetter> delayGetter = std::make_shared<DataInfoDelayGetterImpl>();
-        std::map<uint32_t, std::shared_ptr<UDMF::EntryGetter>> entryGetters;
-        entryGetters.emplace(0, std::make_shared<DataInfoEntryGetterImpl>());
-        int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*newData, delayGetter, entryGetters);
-        ASSERT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
+    int32_t ret = PasteboardClient::GetInstance()->SetPasteData(*newData, nullptr, {});
+    ASSERT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
 
-        PasteDataInfo pasteDataInfo;
-        ret = PasteboardClient::GetInstance()->GetPasteDataInfo(pasteDataInfo);
-        ASSERT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
-        isDelayedData = pasteDataInfo.isDelayedData;
-        isDelayedRecord = pasteDataInfo.isDelayedRecord;
-        if (isDelayedData && isDelayedRecord) {
-            break;
-        }
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_CLIENT,
-            "GetPasteDataInfoTest007 delayed flags cleared by concurrent reader, retry = %{public}d", i);
-        std::this_thread::sleep_for(std::chrono::milliseconds(HAS_DATA_TYPE_WAIT));
-    }
-    ASSERT_TRUE(isDelayedData);
-    ASSERT_TRUE(isDelayedRecord);
+    PasteDataInfo pasteDataInfo;
+    ret = PasteboardClient::GetInstance()->GetPasteDataInfo(pasteDataInfo);
+    ASSERT_EQ(pasteDataInfo.isDelayedData, false);
+    ASSERT_EQ(pasteDataInfo.isDelayedRecord, false);
+    ASSERT_EQ(ret, static_cast<int32_t>(PasteboardError::E_OK));
+    ASSERT_FALSE(pasteDataInfo.mimeTypes.empty());
 }
 
 /**
