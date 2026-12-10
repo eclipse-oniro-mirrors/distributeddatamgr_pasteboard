@@ -1491,7 +1491,6 @@ HWTEST_F(PasteboardClientTest, GetPasteDataInfoTest006, TestSize.Level0)
  */
 HWTEST_F(PasteboardClientTest, GetPasteDataInfoTest007, TestSize.Level0)
 {
-    
     PasteboardClient::GetInstance()->Clear();
     auto newData = PasteboardClient::GetInstance()->CreatePlainTextData("helloWorld");
     ASSERT_NE(newData, nullptr);
