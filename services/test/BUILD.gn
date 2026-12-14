@@ -2695,9 +2695,6 @@ group("unittest") {
     ":PasteboardDisposableManagerTest",
     ":PasteboardEntryGetterProxyTest",
     ":PasteboardEntryGetterStubTest",
-    ":PasteboardFuseGetterClientTest",
-    ":PasteboardFuseGetterProxyTest",
-    ":PasteboardFuseManagerMockTest",
     ":PasteboardHmlManagerTest",
     ":PasteboardLinkedListTest",
     ":PasteboardLoadTest",
@@ -2712,6 +2709,9 @@ group("unittest") {
   if (!pasteboard_qemu_enabled) {
     deps += [
       ":PasteboardFuseGetterStubTest",
+      ":PasteboardFuseGetterClientTest",
+      ":PasteboardFuseGetterProxyTest",
+      ":PasteboardFuseManagerMockTest",
       ":PasteboardSubProfileSubscriberTest",
     ]
   }
