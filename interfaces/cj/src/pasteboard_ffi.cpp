@@ -765,12 +765,12 @@ RetDataI64 FfiOHOSPasteDataGetRecord(int64_t id, int32_t index, CPasteDataRecord
         return ret;
     }
 
-    if ((std::size_t)index >= pasteData->GetRecordCount()) {
+    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         LOGI("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
         ret.code = OUT_OF_RANGE;
         return ret;
     }
-    std::shared_ptr<PasteDataRecord> record = pasteData->GetRecordAt((std::size_t)index);
+    std::shared_ptr<PasteDataRecord> record = pasteData->GetRecordAt(static_cast<std::size_t>(index));
     if (record == nullptr) {
         LOGE("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
         ret.code = OUT_OF_RANGE;
@@ -810,11 +810,11 @@ RetDataI64 FfiOHOSPasteDataGetRecordV2(int64_t id, int32_t index, CPasteDataReco
         return ret;
     }
 
-    if ((std::size_t)index >= pasteData->GetRecordCount()) {
+    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         ret.code = OUT_OF_RANGE;
         return ret;
     }
-    std::shared_ptr<PasteDataRecord> record = pasteData->GetRecordAt((std::size_t)index);
+    std::shared_ptr<PasteDataRecord> record = pasteData->GetRecordAt(static_cast<std::size_t>(index));
     if (record == nullptr) {
         ret.code = OUT_OF_RANGE;
         return ret;
@@ -869,11 +869,11 @@ int32_t FfiOHOSPasteDataRemoveRecord(int64_t id, int32_t index)
         return ERR_INVALID_INSTANCE_CODE;
     }
 
-    if ((std::size_t)index >= pasteData->GetRecordCount()) {
+    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         LOGI("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
         return OUT_OF_RANGE;
     }
-    std::shared_ptr<PasteDataRecord> recordImpl = pasteData->GetRecordAt((std::size_t)index);
+    std::shared_ptr<PasteDataRecord> recordImpl = pasteData->GetRecordAt(static_cast<std::size_t>(index));
     if (recordImpl != nullptr) {
         auto existedRecordImpl = getCjPasteDataRecordImpl(recordImpl);
         if (existedRecordImpl != nullptr) {
@@ -909,11 +909,11 @@ int32_t FfiOHOSPasteDataReplaceRecord(int64_t id, int64_t recordId, int32_t inde
         return ERR_INVALID_INSTANCE_CODE;
     }
 
-    if ((std::size_t)index >= pasteData->GetRecordCount()) {
+    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         LOGI("[PasteData] FfiOHOSPasteDataReplaceRecord index out of range.");
         return OUT_OF_RANGE;
     }
-    std::shared_ptr<PasteDataRecord> oldRecord = pasteData->GetRecordAt((std::size_t)index);
+    std::shared_ptr<PasteDataRecord> oldRecord = pasteData->GetRecordAt(static_cast<std::size_t>(index));
     if (oldRecord != nullptr) {
         auto existedRecordImpl = getCjPasteDataRecordImpl(oldRecord);
         if (existedRecordImpl != nullptr) {
