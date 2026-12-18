@@ -85,6 +85,7 @@ static std::unordered_set<OH_Pasteboard *> g_pasteboardRegistry;
 static bool AcquirePasteboard(OH_Pasteboard *pasteboard)
 {
     if (pasteboard == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "invalid parameter error.");
         return false;
     }
     std::lock_guard<std::mutex> lock(g_pasteboardRegistryMutex);
@@ -98,6 +99,7 @@ static bool AcquirePasteboard(OH_Pasteboard *pasteboard)
 static void ReleasePasteboard(OH_Pasteboard *pasteboard)
 {
     if (pasteboard == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "invalid parameter error.");
         return;
     }
     if (pasteboard->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -196,6 +198,7 @@ OH_Pasteboard *OH_Pasteboard_Create()
 void OH_Pasteboard_Destroy(OH_Pasteboard *pasteboard)
 {
     if (pasteboard == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CAPI, "invalid parameter error.");
         return;
     }
     {
