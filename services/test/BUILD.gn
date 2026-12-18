@@ -1012,7 +1012,6 @@ ohos_unittest("PasteServSubscribeTest") {
     "${pasteboard_service_path}/zidl/src/pasteboard_entry_getter_proxy.cpp",
     "${pasteboard_utils_path}/native/src/pasteboard_common.cpp",
     "${pasteboard_utils_path}/native/src/pasteboard_time.cpp",
-    "unittest/mock/os_account/os_account_manager_mock.cpp",
     "unittest/src/pasteboard_service_subscribe_test.cpp",
   ]
   defines = []
