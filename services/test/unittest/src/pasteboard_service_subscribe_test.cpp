@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -112,6 +112,26 @@ public:
     {
         return 0;
     }
+};
+
+class RemoteObjectCountTest : public RemoteObjectTest {
+public:
+    explicit RemoteObjectCountTest(std::u16string descriptor) : RemoteObjectTest(descriptor) { }
+    ~RemoteObjectCountTest() { }
+    bool AddDeathRecipient(const sptr<DeathRecipient> &recipient)
+    {
+        addCount_++;
+        lastAdded_ = recipient;
+        return true;
+    }
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &recipient)
+    {
+        removeCount_++;
+        return true;
+    }
+    int32_t addCount_ = 0;
+    int32_t removeCount_ = 0;
+    sptr<DeathRecipient> lastAdded_;
 };
 
 class PasteboardServiceSubscribeTest : public testing::Test {
@@ -830,6 +850,100 @@ HWTEST_F(PasteboardServiceSubscribeTest, RegisterClientDeathObserverTest001, Tes
     auto result = tempPasteboard->RegisterClientDeathObserver(observer);
     EXPECT_EQ(result, ERR_OK);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest001 end");
+}
+
+/**
+ * @tc.name: RegisterClientDeathObserverTest002
+ * @tc.desc: test Func RegisterClientDeathObserver
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardServiceSubscribeTest, RegisterClientDeathObserverTest002, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest002 start");
+    auto tempPasteboard = std::make_shared<PasteboardService>();
+    EXPECT_NE(tempPasteboard, nullptr);
+
+    constexpr int32_t LOOP = 1000;
+    sptr<RemoteObjectCountTest> observer = sptr<RemoteObjectCountTest>::MakeSptr(u"test");
+    for (int32_t i = 0; i < LOOP; i++) {
+        EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(observer), ERR_OK);
+    }
+    EXPECT_EQ(observer->addCount_, 1);
+    EXPECT_EQ(observer->removeCount_, 0);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 1);
+    auto [found, value] = tempPasteboard->clients_.Find(IPCSkeleton::GetCallingPid());
+    EXPECT_TRUE(found);
+    EXPECT_EQ(value.first.GetRefPtr(), static_cast<IRemoteObject *>(observer.GetRefPtr()));
+    EXPECT_EQ(value.second.GetRefPtr(),
+        static_cast<IRemoteObject::DeathRecipient *>(observer->lastAdded_.GetRefPtr()));
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest002 end");
+}
+
+/**
+ * @tc.name: RegisterClientDeathObserverTest003
+ * @tc.desc: test Func RegisterClientDeathObserver
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardServiceSubscribeTest, RegisterClientDeathObserverTest003, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest003 start");
+    auto tempPasteboard = std::make_shared<PasteboardService>();
+    EXPECT_NE(tempPasteboard, nullptr);
+
+    sptr<RemoteObjectCountTest> oldObserver = sptr<RemoteObjectCountTest>::MakeSptr(u"test");
+    sptr<RemoteObjectCountTest> newObserver = sptr<RemoteObjectCountTest>::MakeSptr(u"test");
+    EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(oldObserver), ERR_OK);
+    EXPECT_EQ(oldObserver->addCount_, 1);
+    EXPECT_EQ(oldObserver->removeCount_, 0);
+
+    EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(newObserver), ERR_OK);
+    EXPECT_EQ(oldObserver->removeCount_, 0);
+    EXPECT_EQ(newObserver->addCount_, 0);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 1);
+    auto [found, value] = tempPasteboard->clients_.Find(IPCSkeleton::GetCallingPid());
+    EXPECT_TRUE(found);
+    EXPECT_EQ(value.first.GetRefPtr(), static_cast<IRemoteObject *>(oldObserver.GetRefPtr()));
+    EXPECT_EQ(value.second.GetRefPtr(),
+        static_cast<IRemoteObject::DeathRecipient *>(oldObserver->lastAdded_.GetRefPtr()));
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest003 end");
+}
+
+/**
+ * @tc.name: RegisterClientDeathObserverTest004
+ * @tc.desc: test Func RegisterClientDeathObserver after AppExit cleanup
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardServiceSubscribeTest, RegisterClientDeathObserverTest004, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest004 start");
+    auto tempPasteboard = std::make_shared<PasteboardService>();
+    EXPECT_NE(tempPasteboard, nullptr);
+
+    constexpr int32_t TEST_USER_ID = 100;
+    sptr<RemoteObjectCountTest> observer = sptr<RemoteObjectCountTest>::MakeSptr(u"test");
+    EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(observer), ERR_OK);
+    EXPECT_EQ(observer->addCount_, 1);
+    EXPECT_EQ(observer->removeCount_, 0);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 1);
+
+    EXPECT_EQ(tempPasteboard->AppExit(IPCSkeleton::GetCallingPid(), TEST_USER_ID), ERR_OK);
+    EXPECT_EQ(observer->removeCount_, 1);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 0);
+
+    EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(observer), ERR_OK);
+    EXPECT_EQ(observer->addCount_, 2);
+    EXPECT_EQ(observer->removeCount_, 1);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 1);
+    auto [found, value] = tempPasteboard->clients_.Find(IPCSkeleton::GetCallingPid());
+    EXPECT_TRUE(found);
+    EXPECT_EQ(value.first.GetRefPtr(), static_cast<IRemoteObject *>(observer.GetRefPtr()));
+    EXPECT_EQ(value.second.GetRefPtr(),
+        static_cast<IRemoteObject::DeathRecipient *>(observer->lastAdded_.GetRefPtr()));
+
+    EXPECT_EQ(tempPasteboard->RegisterClientDeathObserver(observer), ERR_OK);
+    EXPECT_EQ(observer->addCount_, 2);
+    EXPECT_EQ(tempPasteboard->clients_.Size(), 1);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "RegisterClientDeathObserverTest004 end");
 }
 
 } // namespace MiscServices

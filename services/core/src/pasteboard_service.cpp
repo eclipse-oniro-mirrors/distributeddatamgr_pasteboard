@@ -5870,9 +5870,14 @@ int32_t PasteboardService::RegisterClientDeathObserver(const sptr<IRemoteObject>
     int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(userId != ERROR_USERID,
         static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE, "invalid userId");
-    sptr<PasteboardDeathRecipient> deathRecipient = sptr<PasteboardDeathRecipient>::MakeSptr(*this, pid, userId);
-    observer->AddDeathRecipient(deathRecipient);
-    clients_.InsertOrAssign(pid, std::make_pair(observer, deathRecipient));
+    bool isAbsent = clients_.ComputeIfAbsent(pid, [this, &observer, pid, userId](auto) {
+        sptr<PasteboardDeathRecipient> deathRecipient = sptr<PasteboardDeathRecipient>::MakeSptr(*this, pid, userId);
+        observer->AddDeathRecipient(deathRecipient);
+        return std::make_pair(observer, deathRecipient);
+    });
+    if (!isAbsent) {
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "client death observer already registered, pid: %{public}d", pid);
+    }
     return ERR_OK;
 }
 
