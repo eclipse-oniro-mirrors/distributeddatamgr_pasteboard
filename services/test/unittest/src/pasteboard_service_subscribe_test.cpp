@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "ipc_skeleton.h"
+#include "common_event_manager.h"
 #include "message_parcel_warp.h"
 #include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
@@ -264,7 +265,8 @@ HWTEST_F(PasteboardServiceSubscribeTest, SubscribeEntityObserverTest004, TestSiz
         int32_t result = service->SubscribeEntityObserver(entityType, i + 1, observer);
         EXPECT_EQ(result, ERR_OK);
     }
-    int32_t result = service->SubscribeEntityObserver(entityType, MAX_RECOGNITION_LENGTH + 1, observer);
+    int32_t result = service->SubscribeEntityObserver(entityType, PasteboardService::MAX_ENTITY_OBSERVER_COUNT + 1,
+        observer);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::EXCEEDING_LIMIT_EXCEPTION));
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SubscribeEntityObserverTest004 end");
 }
@@ -618,9 +620,12 @@ HWTEST_F(PasteboardServiceSubscribeTest, PasteboardEventSubscriberTest001, TestS
 HWTEST_F(PasteboardServiceSubscribeTest, CommonEventSubscriberTest001, TestSize.Level1)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CommonEventSubscriberTest001 start");
-    auto tempPasteboard = std::make_shared<PasteboardService>();
+    sptr<PasteboardService> tempPasteboard = new PasteboardService();
     EXPECT_NE(tempPasteboard, nullptr);
     tempPasteboard->CommonEventSubscriber();
+    EXPECT_NE(tempPasteboard->commonEventSubscriber_, nullptr);
+    EventFwk::CommonEventManager::UnSubscribeCommonEvent(tempPasteboard->commonEventSubscriber_);
+    tempPasteboard->commonEventSubscriber_ = nullptr;
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CommonEventSubscriberTest001 end");
 }
 
@@ -632,12 +637,14 @@ HWTEST_F(PasteboardServiceSubscribeTest, CommonEventSubscriberTest001, TestSize.
 HWTEST_F(PasteboardServiceSubscribeTest, CommonEventSubscriberTest002, TestSize.Level1)
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CommonEventSubscriberTest002 start");
-    auto tempPasteboard = std::make_shared<PasteboardService>();
+    sptr<PasteboardService> tempPasteboard = new PasteboardService();
     EXPECT_NE(tempPasteboard, nullptr);
 
     tempPasteboard->CommonEventSubscriber();
     tempPasteboard->CommonEventSubscriber();
     EXPECT_NE(tempPasteboard->commonEventSubscriber_, nullptr);
+    EventFwk::CommonEventManager::UnSubscribeCommonEvent(tempPasteboard->commonEventSubscriber_);
+    tempPasteboard->commonEventSubscriber_ = nullptr;
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "CommonEventSubscriberTest002 end");
 }
 
