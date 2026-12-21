@@ -765,14 +765,14 @@ RetDataI64 FfiOHOSPasteDataGetRecord(int64_t id, int32_t index, CPasteDataRecord
         return ret;
     }
 
-    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
-        LOGI("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
+    if (index < 0 || static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
+        LOGI("[PasteData] FfiOHOSPasteDataGetRecord index out of range.");
         ret.code = OUT_OF_RANGE;
         return ret;
     }
     std::shared_ptr<PasteDataRecord> record = pasteData->GetRecordAt(static_cast<std::size_t>(index));
     if (record == nullptr) {
-        LOGE("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
+        LOGE("[PasteData] FfiOHOSPasteDataGetRecord index out of range.");
         ret.code = OUT_OF_RANGE;
         return ret;
     }
@@ -810,7 +810,7 @@ RetDataI64 FfiOHOSPasteDataGetRecordV2(int64_t id, int32_t index, CPasteDataReco
         return ret;
     }
 
-    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         ret.code = OUT_OF_RANGE;
         return ret;
     }
@@ -869,7 +869,7 @@ int32_t FfiOHOSPasteDataRemoveRecord(int64_t id, int32_t index)
         return ERR_INVALID_INSTANCE_CODE;
     }
 
-    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         LOGI("[PasteData] FfiOHOSPasteDataRemoveRecord index out of range.");
         return OUT_OF_RANGE;
     }
@@ -909,7 +909,7 @@ int32_t FfiOHOSPasteDataReplaceRecord(int64_t id, int64_t recordId, int32_t inde
         return ERR_INVALID_INSTANCE_CODE;
     }
 
-    if (static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= pasteData->GetRecordCount()) {
         LOGI("[PasteData] FfiOHOSPasteDataReplaceRecord index out of range.");
         return OUT_OF_RANGE;
     }
