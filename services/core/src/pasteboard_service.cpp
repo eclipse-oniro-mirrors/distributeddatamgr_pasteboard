@@ -883,15 +883,17 @@ int32_t PasteboardService::GetRecordValueByTypeInner(const AppInfo &appInfo, uin
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid raw data size:%{public}" PRId64, rawDataSize);
         return static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR);
     }
+    int64_t cachedDataSize = 0;
     {
         std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
         auto [hasData, data] = clips_.Find(appInfo.userId);
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!hasData || data == nullptr ||
-            data->rawDataSize_ + rawDataSize <= maxLocalCapacity_.load(),
-            static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
-            "no space, dataSize=%{public}" PRId64 ", entrySize=%{public}" PRId64,
-            data->rawDataSize_, rawDataSize);
+        if (hasData && data != nullptr) {
+            cachedDataSize = data->rawDataSize_;
+        }
     }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(cachedDataSize + rawDataSize <= maxLocalCapacity_.load(),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
+        "no space, dataSize=%{public}" PRId64 ", entrySize=%{public}" PRId64, cachedDataSize, rawDataSize);
     bool ret = false;
     PasteDataEntry entryValue;
     if (rawDataSize > MIN_ASHMEM_DATA_SIZE) {
@@ -913,10 +915,8 @@ int32_t PasteboardService::GetRecordValueByTypeInner(const AppInfo &appInfo, uin
     } else {
         ret = entryValue.Decode(buffer);
     }
-    if (!ret) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "fail to decode paste data entry");
-        return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
-    }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret, static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "fail to decode paste data entry");
     auto result = GetRecordValueByType(appInfo, dataId, recordId, entryValue);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(result == static_cast<int32_t>(PasteboardError::E_OK), result,
         PASTEBOARD_MODULE_SERVICE, "get record value failed, type=%{public}s, ret=%{public}d",
