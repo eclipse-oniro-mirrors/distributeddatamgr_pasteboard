@@ -1,5 +1,5 @@
 /*
-* Copyright (C) 2024 Huawei Device Co., Ltd.
+* Copyright (C) 2024-2026 Huawei Device Co., Ltd.
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
 * You may obtain a copy of the License at
@@ -68,6 +68,7 @@ public:
     size_t CountTLV() const override;
 
     int64_t rawDataSize_ = 0;
+    int64_t maxDataSize_ = 0;
 
 private:
     std::string utdId_;

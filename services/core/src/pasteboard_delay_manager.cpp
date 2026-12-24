@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Huawei Device Co., Ltd.
+ * Copyright (C) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -107,6 +107,10 @@ void DelayManager::GetLocalEntryValue(const std::vector<DelayEntryInfo> &delayEn
         }
 
         PasteDataEntry tmpEntry = *entry;
+        {
+            std::shared_lock<std::shared_mutex> read(PasteboardService::pasteDataMutex_);
+            tmpEntry.maxDataSize_ = MessageParcelWarp::GetRawDataSize() - data.rawDataSize_;
+        }
         int32_t result = entryGetter->GetRecordValueByType(entryInfo.recordId, tmpEntry);
         if (result != static_cast<int32_t>(PasteboardError::E_OK)) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
