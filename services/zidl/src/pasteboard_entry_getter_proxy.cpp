@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2024 Huawei Device Co., Ltd.
+* Copyright (c) 2024-2026 Huawei Device Co., Ltd.
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
 * You may obtain a copy of the License at
@@ -58,6 +58,7 @@ int32_t PasteboardEntryGetterProxy::MakeRequest(uint32_t recordId, PasteDataEntr
 
 int32_t PasteboardEntryGetterProxy::GetRecordValueByType(uint32_t recordId, PasteDataEntry &value)
 {
+    const int64_t maxDataSize = value.maxDataSize_;
     MessageParcel request;
     auto res = MakeRequest(recordId, value, request);
     if (res != static_cast<int32_t>(PasteboardError::E_OK)) {
@@ -77,6 +78,12 @@ int32_t PasteboardEntryGetterProxy::GetRecordValueByType(uint32_t recordId, Past
     if (rawDataSize <= 0 || rawDataSize > messageReply.GetRawDataSize()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "read entry tlv raw data size failed");
         return static_cast<int32_t>(PasteboardError::DESERIALIZATION_ERROR);
+    }
+    if (maxDataSize > 0 && rawDataSize > maxDataSize) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "reply exceeds remaining capacity, rawDataSize=%{public}" PRId64 ", maxDataSize=%{public}" PRId64
+            ", recordId=%{public}u", rawDataSize, maxDataSize, recordId);
+        return static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE);
     }
     const uint8_t *rawData = reinterpret_cast<const uint8_t *>(messageReply.ReadRawData(reply, rawDataSize));
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(rawData != nullptr,

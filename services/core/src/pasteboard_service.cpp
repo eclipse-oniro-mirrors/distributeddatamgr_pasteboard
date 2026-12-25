@@ -904,10 +904,8 @@ int32_t PasteboardService::GetRecordValueByTypeInner(const AppInfo &appInfo, uin
     } else {
         ret = entryValue.Decode(buffer);
     }
-    if (!ret) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "fail to decode paste data entry");
-        return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
-    }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret, static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "fail to decode paste data entry");
     auto result = GetRecordValueByType(appInfo, dataId, recordId, entryValue);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(result == static_cast<int32_t>(PasteboardError::E_OK), result,
         PASTEBOARD_MODULE_SERVICE, "get record value failed, type=%{public}s, ret=%{public}d",
@@ -4899,6 +4897,10 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
         static_cast<int32_t>(PasteboardError::NO_DELAY_GETTER), PASTEBOARD_MODULE_SERVICE,
         "entry getter not find, userId=%{public}d, dataId=%{public}u", userId, data.GetDataId());
 
+    {
+        std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+        value.maxDataSize_ = maxLocalCapacity_.load() - data.rawDataSize_;
+    }
     int32_t ret = getter.first->GetRecordValueByType(record.GetRecordId(), value);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
         PASTEBOARD_MODULE_SERVICE, "get local entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);
@@ -4913,6 +4915,7 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
         } else {
             PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "no space, dataSize=%{public}" PRId64
                 ", entrySize=%{public}" PRId64, data.rawDataSize_, value.rawDataSize_);
+            return static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE);
         }
     }
     return static_cast<int32_t>(PasteboardError::E_OK);
