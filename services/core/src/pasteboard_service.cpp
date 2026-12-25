@@ -4926,6 +4926,7 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
         } else {
             PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "no space, dataSize=%{public}" PRId64
                 ", entrySize=%{public}" PRId64, data.rawDataSize_, value.rawDataSize_);
+            return static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE);
         }
     }
     return static_cast<int32_t>(PasteboardError::E_OK);
