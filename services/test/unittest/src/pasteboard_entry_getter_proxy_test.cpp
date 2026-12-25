@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -31,6 +31,7 @@ namespace OHOS {
 namespace {
     const int64_t INT64_NEGATIVE_NUMBER = -1;
     const int64_t INT64_POSITIVE_NUMBER = 1;
+    const int64_t INT64_EXCEED_SIZE = 2;
     const uint32_t UINT32_RANDOM = 333;
     const uint8_t UINT8_RANDOM = 0x01;
     const int HANDEL_AND_PROTO = 1;
@@ -495,6 +496,65 @@ HWTEST_F(PasteboardEntryGetterProxyTest, GetRecordValueByTypeTest006, TestSize.L
     int32_t result = proxy.GetRecordValueByType(UINT32_RANDOM, entry);
     EXPECT_EQ(result, ERR_OK);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest006 end");
+}
+
+/**
+ * @tc.name: GetRecordValueByTypeTest007
+ * @tc.desc: Test function GetRecordValueByType when maxDataSize_ > 0 and
+ *           rawDataSize > maxDataSize_ (reply exceeds remaining capacity)
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardEntryGetterProxyTest, GetRecordValueByTypeTest007, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest007 start");
+    sptr<IRemoteObject> rObject = sptr<TestIRemoteObject>::MakeSptr();
+    PasteDataEntry entry;
+    entry.maxDataSize_ = INT64_POSITIVE_NUMBER;
+    PasteboardEntryGetterProxy proxy(rObject);
+    g_sendrequest = true;
+    NiceMock<PasteboardEntryGetterProxyMock> mock;
+    MessageParcel parcel;
+    g_writeRawData = true;
+    EXPECT_CALL(mock, WriteInterfaceToken(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteUint32(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, Encode(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteInt64(testing::_)).WillOnce(Return(true)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteUnpadBuffer(testing::_, testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, ReadInt64()).WillOnce(Return(INT64_EXCEED_SIZE));
+    int32_t result = proxy.GetRecordValueByType(UINT32_RANDOM, entry);
+    EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE));
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest007 end");
+}
+
+/**
+ * @tc.name: GetRecordValueByTypeTest008
+ * @tc.desc: Test function GetRecordValueByType when maxDataSize_ > 0 and
+ *           rawDataSize equals maxDataSize_ (boundary, not rejected)
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardEntryGetterProxyTest, GetRecordValueByTypeTest008, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest008 start");
+    sptr<IRemoteObject> rObject = sptr<TestIRemoteObject>::MakeSptr();
+    PasteDataEntry entry;
+    entry.maxDataSize_ = INT64_POSITIVE_NUMBER;
+    PasteboardEntryGetterProxy proxy(rObject);
+    g_sendrequest = true;
+    NiceMock<PasteboardEntryGetterProxyMock> mock;
+    MessageParcel parcel;
+    uint8_t randomValue = UINT8_RANDOM;
+    g_writeRawData = true;
+    EXPECT_CALL(mock, WriteInterfaceToken(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteUint32(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, Encode(testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteInt64(testing::_)).WillOnce(Return(true)).WillOnce(Return(true));
+    EXPECT_CALL(mock, WriteUnpadBuffer(testing::_, testing::_)).WillOnce(Return(true));
+    EXPECT_CALL(mock, ReadInt64()).WillOnce(Return(INT64_POSITIVE_NUMBER)).WillOnce(Return(INT64_POSITIVE_NUMBER));
+    EXPECT_CALL(mock, ReadUnpadBuffer(testing::_)).WillOnce(Return(&randomValue));
+    EXPECT_CALL(mock, Decode(testing::_)).WillOnce(Return(true));
+    int32_t result = proxy.GetRecordValueByType(UINT32_RANDOM, entry);
+    EXPECT_EQ(result, ERR_OK);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest008 end");
 }
 }
 } // namespace OHOS::MiscServices
