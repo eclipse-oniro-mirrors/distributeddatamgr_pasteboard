@@ -55,6 +55,7 @@ namespace OHOS {
 namespace MiscServices {
 
 class PasteboardFuseManager;
+class PasteboardObserverManager;
 struct FuseNode;
 
 constexpr int32_t RESULT_OK = 0;
@@ -200,6 +201,7 @@ public:
 
 private:
     friend class PasteboardDfxManager;
+    friend class PasteboardObserverManager;
     std::atomic<bool> isCritical_ = false;
     std::mutex saMutex_;
     using Event = ClipPlugin::GlobalEvent;
@@ -530,6 +532,7 @@ private:
         fuseGetters_;
     std::unique_ptr<PasteboardFuseManager> fuse_;
     std::unique_ptr<PasteboardDfxManager> dfxManager_;
+    std::unique_ptr<PasteboardObserverManager> observerManager_;
     ConcurrentMap<int32_t, uint64_t> copyTime_;
     std::set<uint32_t> readBundles_;
     std::shared_ptr<PasteBoardCommonEventSubscriber> commonEventSubscriber_ = nullptr;
