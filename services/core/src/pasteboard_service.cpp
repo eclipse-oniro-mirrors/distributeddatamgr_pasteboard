@@ -753,7 +753,7 @@ std::string PasteboardService::GetAppBundleName(const AppInfo &appInfo)
 
 void PasteboardService::SetLocalPasteFlag(bool isCrossPaste, uint32_t tokenId, PasteData &pasteData)
 {
-    dataHandler_->SetLocalPasteFlag(isCrossPaste, tokenId, pasteData);
+    PasteboardDataHandler::SetLocalPasteFlag(isCrossPaste, tokenId, pasteData);
 }
 
 int32_t PasteboardService::ShowProgress(const std::string &progressKey, const sptr<IRemoteObject> &observer)
