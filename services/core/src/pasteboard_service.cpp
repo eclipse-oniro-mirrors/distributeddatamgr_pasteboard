@@ -16,6 +16,7 @@
 
 #include "pasteboard_observer_manager.h"
 #include "pasteboard_uri_permission_manager.h"
+#include "pasteboard_user_context_manager.h"
 
 #include "input_event_callback.h"
 #include "pasteboard_account_state_subscriber.h"
@@ -149,6 +150,7 @@ PasteboardService::PasteboardService(): SystemAbility(PASTEBOARD_SERVICE_ID, tru
     dfxManager_ = std::make_unique<PasteboardDfxManager>(*this);
     observerManager_ = std::make_unique<PasteboardObserverManager>(*this);
     uriPermissionManager_ = std::make_unique<PasteboardUriPermissionManager>(*this);
+    userContextManager_ = std::make_unique<PasteboardUserContextManager>(*this);
 }
 
 PasteboardService::~PasteboardService()
@@ -972,74 +974,27 @@ bool PasteboardService::IsDataAged(int32_t userId)
 
 AppInfo PasteboardService::GetAppInfo(uint32_t tokenId, int32_t userId) const
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetAppInfo: tokenId=%{public}u, userId=%{public}d", tokenId, userId);
-    AppInfo info;
-    info.tokenId = tokenId;
-    info.tokenType = AccessTokenKit::GetTokenTypeFlag(tokenId);
-    if (info.tokenType == ATokenTypeEnum::TOKEN_HAP) {
-        FillHapAppInfo(tokenId, info);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-            "GetAppInfo complete: bundleName=%{public}s, userId=%{public}d, tokenType=%{public}d",
-            info.bundleName.c_str(), info.userId, info.tokenType);
-        return info;
-    }
-    info.userId = (userId > 0) ? userId : ResolveMainDisplayUserId();
-    if (info.tokenType == ATokenTypeEnum::TOKEN_NATIVE || info.tokenType == ATokenTypeEnum::TOKEN_SHELL) {
-        FillNativeAppInfo(tokenId, info);
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "GetAppInfo complete: bundleName=%{public}s, userId=%{public}d, tokenType=%{public}d",
-        info.bundleName.c_str(), info.userId, info.tokenType);
-    return info;
+    return userContextManager_->GetAppInfo(tokenId, userId);
 }
 
 int32_t PasteboardService::GetAndCheckByUserAppInfo(AppInfo &outAppInfo, int32_t userId) const
 {
-    outAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID(), userId);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(outAppInfo.tokenType == ATokenTypeEnum::TOKEN_NATIVE,
-        static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-        "ByUser caller not TOKEN_NATIVE, userId=%{public}d", userId);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(IsValidUserId(outAppInfo.userId),
-        static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-        "ByUser invalid userId=%{public}d", userId);
-    return ERR_OK;
+    return userContextManager_->GetAndCheckByUserAppInfo(outAppInfo, userId);
 }
 
 void PasteboardService::FillHapAppInfo(uint32_t tokenId, AppInfo &info) const
 {
-    HapTokenInfo hapInfo;
-    if (AccessTokenKit::GetHapTokenInfo(tokenId, hapInfo) != 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get hap token info fail.");
-        info.userId = -1;
-        return;
-    }
-    info.bundleName = hapInfo.bundleName;
-    info.appIndex = hapInfo.instIndex;
-    info.userId = hapInfo.userID;
+    userContextManager_->FillHapAppInfo(tokenId, info);
 }
 
 void PasteboardService::FillNativeAppInfo(uint32_t tokenId, AppInfo &info) const
 {
-    NativeTokenInfo tokenInfo;
-    if (AccessTokenKit::GetNativeTokenInfo(tokenId, tokenInfo) != 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get native token info fail.");
-        return;
-    }
-    info.bundleName = tokenInfo.processName;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "GetAppInfo Native: bundleName=%{public}s, userId=%{public}d", info.bundleName.c_str(), info.userId);
+    userContextManager_->FillNativeAppInfo(tokenId, info);
 }
 
 std::string PasteboardService::GetAppBundleName(const AppInfo &appInfo)
 {
-    std::string bundleName;
-    if (appInfo.userId != ERROR_USERID) {
-        bundleName = appInfo.bundleName;
-    } else {
-        bundleName = "error";
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetAppInfo error");
-    }
-    return bundleName;
+    return PasteboardUserContextManager::GetAppBundleName(appInfo);
 }
 
 void PasteboardService::SetLocalPasteFlag(bool isCrossPaste, uint32_t tokenId, PasteData &pasteData)
@@ -3024,98 +2979,42 @@ void PasteboardService::FuseGetterDeathRecipient::OnRemoteDied(const wptr<IRemot
 
 int32_t PasteboardService::GetCurrentAccountId() const
 {
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return ERROR_USERID;
-    }
-    auto context = userContextResolver_->ResolveCallingUser();
-    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetCurrentAccountId: return userId=%{public}d, isValid=%{public}d",
-        userId, context.isValid);
-    return userId;
+    return userContextManager_->GetCurrentAccountId();
 }
 
 UserContext PasteboardService::ResolveEventUser(const EventFwk::CommonEventData &data) const
 {
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveEventUser(data);
+    return userContextManager_->ResolveEventUser(data);
 }
 
 UserContext PasteboardService::ResolveUserIdFromWant(const AAFwk::Want &want) const
 {
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveUserIdFromWant(want);
+    return userContextManager_->ResolveUserIdFromWant(want);
 }
 
 std::vector<UserContext> PasteboardService::ResolveForegroundUsers() const
 {
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveForegroundUsers();
+    return userContextManager_->ResolveForegroundUsers();
 }
 
 int32_t PasteboardService::ResolveMainDisplayUserId() const
 {
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return ERROR_USERID;
-    }
-    auto context = userContextResolver_->ResolveMainDisplayUser();
-    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "ResolveMainDisplayUserId: return userId=%{public}d, isValid=%{public}d", userId, context.isValid);
-    return userId;
+    return userContextManager_->ResolveMainDisplayUserId();
 }
 
 int32_t PasteboardService::ClearByEventUser(int32_t userId)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "enter, clips_.Size=%{public}zu, userId=%{public}d",
-        clips_.Size(), userId);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
-    }
-    AppInfo appInfo;
-    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
-    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
-    appInfo.userId = userId;
-    appInfo.tokenId = IPCSkeleton::GetSelfTokenID();
-    return ClearInner(appInfo);
+    return userContextManager_->ClearByEventUser(userId);
 }
 
 void PasteboardService::ClearByResolvedUser(int32_t userId)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: userId=%{public}d", userId);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clear resolved user failed, userId invalid");
-        return;
-    }
-    AppInfo appInfo;
-    appInfo.userId = userId;
-    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
-    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: calling ClearInner for userId=%{public}d",
-        userId);
-    ClearInner(appInfo);
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser completed: userId=%{public}d", userId);
+    userContextManager_->ClearByResolvedUser(userId);
 }
 
 ScreenEvent PasteboardService::GetScreenStatus(int32_t userId)
 {
-    auto [found, status] = screenStatusMap_.Find(userId);
-    if (found) {
-        return status;
-    }
-    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "screen status not found for userId=%{public}d", userId);
-    return ScreenEvent::Default;
+    return userContextManager_->GetScreenStatus(userId);
 }
 
 bool PasteboardService::IsCopyable(uint32_t tokenId) const
@@ -3134,27 +3033,12 @@ bool PasteboardService::IsCopyable(uint32_t tokenId) const
 
 void PasteboardService::SetInputMethodPid(int32_t userId, pid_t callPid)
 {
-    auto imc = InputMethodController::GetInstance();
-    if (imc == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
-        return;
-    }
-    auto isImePid = imc->IsCurrentImeByPid(callPid, userId);
-    if (isImePid) {
-        imeMap_.InsertOrAssign(userId, callPid);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "set inputMethod userId = %{public}d, pid = %{public}d",
-            userId, callPid);
-    }
+    userContextManager_->SetInputMethodPid(userId, callPid);
 }
 
 void PasteboardService::ClearInputMethodPidByPid(int32_t userId, pid_t callPid)
 {
-    auto [hasPid, pid] = imeMap_.Find(userId);
-    if (hasPid && callPid == pid) {
-        imeMap_.Erase(userId);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "clear inputMethod userId = %{public}d, pid = %{public}d",
-            userId, callPid);
-    }
+    userContextManager_->ClearInputMethodPidByPid(userId, callPid);
 }
 
 int32_t PasteboardService::SubscribeObserver(PasteboardObserverType type,
@@ -3381,42 +3265,12 @@ bool PasteboardService::IsCallerUidValid()
 
 void PasteboardService::ThawInputMethod(pid_t imePid)
 {
-    auto type = ResourceSchedule::ResType::RES_TYPE_SA_CONTROL_APP_EVENT;
-    auto statusStart = ResourceSchedule::ResType::SaControlAppStatus::SA_START_APP;
-    auto statusStop = ResourceSchedule::ResType::SaControlAppStatus::SA_STOP_APP;
-
-    std::unordered_map<std::string, std::string> payload = {
-        { "saId", std::to_string(PASTEBOARD_SERVICE_ID) },
-        { "saName", PASTEBOARD_SERVICE_SA_NAME },
-        { "extensionType", std::to_string(static_cast<int32_t>(AppExecFwk::ExtensionAbilityType::INPUTMETHOD)) },
-        { "pid", std::to_string(imePid) } };
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "report RSS need thaw:pid = %{public}d", imePid);
-    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStart, payload);
-    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStop, payload); // will stop after 6s
+    userContextManager_->ThawInputMethod(imePid);
 }
 
 bool PasteboardService::IsNeedThaw(PasteboardEventStatus status)
 {
-    if (status == PasteboardEventStatus::PASTEBOARD_READ) {
-        return false;
-    }
-    int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return false;
-    }
-    auto imc = InputMethodController::GetInstance();
-    if (imc == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
-        return false;
-    }
-    std::shared_ptr<Property> property;
-    int32_t ret = imc->GetDefaultInputMethod(property, userId);
-    if (ret != ErrorCode::NO_ERROR || property == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "default input method is nullptr!");
-        return false;
-    }
-    return true;
+    return userContextManager_->IsNeedThaw(status);
 }
 
 void PasteboardService::NotifyObservers(std::string bundleName, int32_t userId, PasteboardEventStatus status)
@@ -3461,36 +3315,7 @@ std::string PasteboardService::DumpData()
 
 bool PasteboardService::IsFocusedApp(uint32_t tokenId)
 {
-    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
-        return true;
-    }
-    int32_t userId = GetAppInfo(tokenId).userId;
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return false;
-    }
-    FocusChangeInfo info;
-#ifdef SCENE_BOARD_ENABLE
-    WindowManagerLite::GetInstance(userId).GetFocusWindowInfo(info);
-#else
-    WindowManager::GetInstance(userId).GetFocusWindowInfo(info);
-#endif
-    auto callPid = IPCSkeleton::GetCallingPid();
-    if (callPid == info.pid_) {
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "pid is same, it is focused app");
-        return true;
-    }
-    uint64_t displayId = 0;
-    auto dispRet = AccountSA::OsAccountManager::GetForegroundOsAccountDisplayId(userId, displayId);
-    if (dispRet != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get foreground display id failed, ret=%{public}d", dispRet);
-        return false;
-    }
-    bool isFocused = false;
-    int32_t ret = PasteboardAbilityManager::CheckUIExtensionIsFocused(tokenId, displayId, isFocused);
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "check result:%{public}d, isFocused:%{public}d", ret, isFocused);
-    return ret == NO_ERROR && isFocused;
+    return userContextManager_->IsFocusedApp(tokenId);
 }
 
 void PasteboardService::InitPlugin(std::shared_ptr<ClipPlugin> clipPlugin)
@@ -3510,53 +3335,18 @@ void PasteboardService::InitPlugin(std::shared_ptr<ClipPlugin> clipPlugin)
 
 void PasteboardService::OnAccountSwitching(int32_t osAccountId)
 {
-    std::shared_ptr<ClipPlugin> plugin;
-    {
-        std::lock_guard<decltype(mutex)> lockGuard(mutex);
-        plugin = clipPlugin_;
-    }
-    if (plugin) {
-        plugin->UnregisterListeners(osAccountId);
-    }
+    userContextManager_->OnAccountSwitching(osAccountId);
 }
 
 void PasteboardService::OnAccountSwitched(int32_t osAccountId)
 {
-    std::shared_ptr<ClipPlugin> plugin;
-    {
-        std::lock_guard<decltype(mutex)> lockGuard(mutex);
-        plugin = clipPlugin_;
-    }
-    if (plugin) {
-        plugin->RegisterListeners(osAccountId);
-    }
+    userContextManager_->OnAccountSwitched(osAccountId);
 }
 
 #ifdef PB_COCKPIT_PLATFORM_ENABLE
 void PasteboardService::HandleSubProfileEvent(int32_t type, int32_t osAccountId)
 {
-    if (!IsCallerOnMainDisplay(osAccountId)) {
-        return;   // 非主屏 userId：服务端判断，不触发插件监听注销/重注册
-    }
-    switch (static_cast<AccountSA::OsAccountSubProfileEventType>(type)) {
-        case AccountSA::OsAccountSubProfileEventType::SWITCHING:
-            OnAccountSwitching(osAccountId);
-            break;
-        case AccountSA::OsAccountSubProfileEventType::SWITCHED:
-            OnAccountSwitched(osAccountId);
-            break;
-        case AccountSA::OsAccountSubProfileEventType::CREATED:
-        case AccountSA::OsAccountSubProfileEventType::DELETED:
-        default:
-            break;
-    }
-    int32_t result = Clear(osAccountId);
-    if (result != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Clear failed, osAccountId=%{public}d, result=%{public}d",
-            osAccountId, result);
-    } else {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Clear successful, osAccountId=%{public}d", osAccountId);
-    }
+    userContextManager_->HandleSubProfileEvent(type, osAccountId);
 }
 #endif
 
@@ -3669,38 +3459,7 @@ void PasteboardService::UnRegisterPreSyncMonitor()
 
 FocusedAppInfo PasteboardService::GetFocusedAppInfo() const
 {
-    FocusedAppInfo appInfo = { 0 };
-    int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return appInfo;
-    }
-    FocusChangeInfo info;
-    std::vector<sptr<WindowVisibilityInfo>> windowVisibilityInfos;
-    WMError result = WMError::WM_OK;
-#ifdef SCENE_BOARD_ENABLE
-    WindowManagerLite::GetInstance(userId).GetFocusWindowInfo(info);
-    result = WindowManagerLite::GetInstance(userId).GetVisibilityWindowInfo(windowVisibilityInfos);
-#else
-    WindowManager::GetInstance(userId).GetFocusWindowInfo(info);
-    result = WindowManager::GetInstance(userId).GetVisibilityWindowInfo(windowVisibilityInfos);
-#endif
-    if (result == WMError::WM_OK) {
-        for (const auto& windowInfo : windowVisibilityInfos) {
-            if (windowInfo == nullptr) {
-                continue;
-            }
-            if (windowInfo->windowId_ == static_cast<uint32_t>(info.windowId_)) {
-                appInfo.left = windowInfo->rect_.posX_;
-                appInfo.top = windowInfo->rect_.posY_;
-                appInfo.width = windowInfo->rect_.width_;
-                appInfo.height = windowInfo->rect_.height_;
-                break;
-            }
-        }
-    }
-    appInfo.abilityToken = info.abilityToken_;
-    return appInfo;
+    return userContextManager_->GetFocusedAppInfo();
 }
 
 void PasteboardService::SetPasteDataDot(PasteData &pasteData, const int32_t &userId)
@@ -4461,17 +4220,7 @@ std::shared_ptr<ClipPlugin> PasteboardService::GetClipPlugin()
 
 bool PasteboardService::IsCallerOnMainDisplay(int32_t userId)
 {
-#ifndef PB_COCKPIT_PLATFORM_ENABLE
-    return true;
-#else
-    uint64_t displayId = MAIN_DISPLAY_ID;
-    auto ret = AccountSA::OsAccountManager::GetForegroundOsAccountDisplayId(userId, displayId);
-    if (ret != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get foreground display id failed, ret=%{public}d", ret);
-        return false;
-    }
-    return displayId == MAIN_DISPLAY_ID;
-#endif
+    return userContextManager_->IsCallerOnMainDisplay(userId);
 }
 
 void PasteboardService::CleanDistributedData(int32_t user)
@@ -4559,53 +4308,12 @@ void PasteboardService::OnConfigChangeInner(bool isOn)
 
 std::string PasteboardService::GetAppLabel(uint32_t tokenId)
 {
-    auto iBundleMgr = GetAppBundleManager();
-    if (iBundleMgr == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to cast bundle mgr service.");
-        return PasteboardDialog::DEFAULT_LABEL;
-    }
-    AppInfo info = GetAppInfo(tokenId);
-    AppExecFwk::ApplicationInfo appInfo;
-    auto result = iBundleMgr->GetApplicationInfo(info.bundleName, 0, info.userId, appInfo);
-    if (!result) {
-        return PasteboardDialog::DEFAULT_LABEL;
-    }
-    auto &resource = appInfo.labelResource;
-    auto label = iBundleMgr->GetStringById(resource.bundleName, resource.moduleName, resource.id, info.userId);
-    return label.empty() ? PasteboardDialog::DEFAULT_LABEL : label;
+    return userContextManager_->GetAppLabel(tokenId);
 }
 
 bool PasteboardService::IsDefaultIME(const AppInfo &appInfo)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "[TOAST_DBG] IsDefaultIME begin, tokenType=%{public}d, bundleName=%{public}s, userId=%{public}d",
-        appInfo.tokenType, appInfo.bundleName.c_str(), appInfo.userId);
-    if (appInfo.tokenType != ATokenTypeEnum::TOKEN_HAP) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-            "[TOAST_DBG] IsDefaultIME: not HAP, return true (skip toast)");
-        return true;
-    }
-    auto imc = InputMethodController::GetInstance();
-    if (imc == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "[TOAST_DBG] IsDefaultIME: InputMethodController is nullptr, return false");
-        return false;
-    }
-    std::shared_ptr<Property> property;
-    int32_t ret = imc->GetDefaultInputMethod(property, appInfo.userId);
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "[TOAST_DBG] IsDefaultIME: GetDefaultInputMethod ret=%{public}d, property=%{public}d",
-        ret, property != nullptr);
-    if (ret != ErrorCode::NO_ERROR || property == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "[TOAST_DBG] IsDefaultIME: default input method is null, return false");
-        return false;
-    }
-    bool isIME = property->name == appInfo.bundleName;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "[TOAST_DBG] IsDefaultIME: imeName=%{public}s, bundleName=%{public}s, isIME=%{public}d",
-        property->name.c_str(), appInfo.bundleName.c_str(), isIME);
-    return isIME;
+    return PasteboardUserContextManager::IsDefaultIME(appInfo);
 }
 
 void PasteboardService::ShowHintToast(const AppInfo &appInfo, PasteData &pasteData)
@@ -4677,17 +4385,7 @@ bool PasteboardService::CheckAndRecordHint(uint32_t tokenId, int32_t userId)
 
 sptr<AppExecFwk::IBundleMgr> PasteboardService::GetAppBundleManager()
 {
-    auto systemAbilityManager = OHOS::SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
-    if (systemAbilityManager == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to get SystemAbilityManager.");
-        return nullptr;
-    }
-    auto remoteObject = systemAbilityManager->GetSystemAbility(BUNDLE_MGR_SERVICE_SYS_ABILITY_ID);
-    if (remoteObject == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to get bundle mgr service.");
-        return nullptr;
-    }
-    return OHOS::iface_cast<AppExecFwk::IBundleMgr>(remoteObject);
+    return userContextManager_->GetAppBundleManager();
 }
 
 void PasteboardService::ChangeStoreStatus(int32_t userId)
@@ -4728,106 +4426,33 @@ void PasteboardService::ClearUriOnUninstall(std::shared_ptr<PasteData> pasteData
 
 bool PasteboardService::SubscribeKeyboardEvent()
 {
-    std::lock_guard<std::mutex> lock(eventMutex_);
-    if (inputEventCallback_ != nullptr) {
-        return true;
-    }
-    inputEventCallback_ = std::make_shared<InputEventCallback>();
-    int32_t monitorId = MMI::InputManager::GetInstance()->AddMonitor(
-        std::static_pointer_cast<MMI::IInputEventConsumer>(inputEventCallback_), MMI::HANDLE_EVENT_TYPE_KEY);
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "add monitor ret is: %{public}d", monitorId);
-    return monitorId >= 0;
+    return userContextManager_->SubscribeKeyboardEvent();
 }
 
 void PasteboardService::PasteboardEventSubscriber()
 {
-    EventCenter::GetInstance().Subscribe(PasteboardEvent::DISCONNECT, [this](const OHOS::MiscServices::Event &event) {
-        auto &evt = static_cast<const PasteboardEvent &>(event);
-        auto networkId = evt.GetNetworkId();
-        if (networkId.empty()) {
-            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "networkId is empty.");
-            return;
-        }
-        p2pLinkManager_.RemoveLink(networkId);
-        std::lock_guard<std::mutex> tmpMutex(pasteSessionsMutex_);
-        pasteSessions_.Erase(networkId);
-    });
+    userContextManager_->PasteboardEventSubscriber();
 }
 
 void PasteboardService::CommonEventSubscriber()
 {
-    if (commonEventSubscriber_ != nullptr) {
-        return;
-    }
-    EventFwk::MatchingSkills matchingSkills;
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_USER_SWITCHED);
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_USER_STOPPING);
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_LOCKED);
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_UNLOCKED);
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_PACKAGE_REMOVED);
-    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_WIFI_POWER_STATE);
-    EventFwk::CommonEventSubscribeInfo subscribeInfo(matchingSkills);
-    commonEventSubscriber_ = std::make_shared<PasteBoardCommonEventSubscriber>(subscribeInfo, this);
-    EventFwk::CommonEventManager::SubscribeCommonEvent(commonEventSubscriber_);
+    userContextManager_->CommonEventSubscriber();
 }
 
 void PasteboardService::AccountStateSubscriber()
 {
-    if (accountStateSubscriber_ != nullptr) {
-        return;
-    }
-    std::set<AccountSA::OsAccountState> states = { AccountSA::OsAccountState::STOPPING,
-        AccountSA::OsAccountState::CREATED, AccountSA::OsAccountState::SWITCHING,
-        AccountSA::OsAccountState::SWITCHED, AccountSA::OsAccountState::UNLOCKED,
-        AccountSA::OsAccountState::STOPPED, AccountSA::OsAccountState::REMOVED };
-    AccountSA::OsAccountSubscribeInfo subscribeInfo(states, true);
-    accountStateSubscriber_ = std::make_shared<PasteBoardAccountStateSubscriber>(subscribeInfo, this);
-    AccountSA::OsAccountManager::SubscribeOsAccount(accountStateSubscriber_);
+    userContextManager_->AccountStateSubscriber();
 }
 
 #ifdef PB_COCKPIT_PLATFORM_ENABLE
 void PasteboardService::SubProfileSubscriber()
 {
-    if (subProfileSubscriber_ != nullptr) {
-        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "subProfileSubscriber_ already exists, skip subscribe");
-        return;
-    }
-
-    std::set<AccountSA::OsAccountSubProfileEventType> types = {
-        AccountSA::OsAccountSubProfileEventType::CREATED,
-        AccountSA::OsAccountSubProfileEventType::DELETED,
-        AccountSA::OsAccountSubProfileEventType::SWITCHING,
-        AccountSA::OsAccountSubProfileEventType::SWITCHED
-    };
-
-    subProfileSubscriber_ = std::make_shared<PasteboardSubProfileSubscriber>(this);
-    ErrCode err = AccountSA::OsAccountSubProfileClient::GetInstance().SubscribeOsAccountSubProfileEvents(
-        types, subProfileSubscriber_);
-    if (err != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SubscribeOsAccountSubProfileEvents failed, err=%{public}d", err);
-        subProfileSubscriber_ = nullptr;
-        return;
-    }
-
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SubProfileSubscriber initialized successfully");
+    userContextManager_->SubProfileSubscriber();
 }
 
 void PasteboardService::SubProfileUnsubscriber()
 {
-    if (subProfileSubscriber_ == nullptr) {
-        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "subProfileSubscriber_ is nullptr, skip unsubscribe");
-        return;
-    }
-    
-    ErrCode err = AccountSA::OsAccountSubProfileClient::GetInstance().UnsubscribeOsAccountSubProfileEvents(
-        subProfileSubscriber_);
-    if (err != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "UnsubscribeOsAccountSubProfileEvents failed, err=%{public}d", err);
-    }
-    
-    subProfileSubscriber_ = nullptr;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Unsubscribed sub profile events");
+    userContextManager_->SubProfileUnsubscriber();
 }
 #endif // PB_COCKPIT_PLATFORM_ENABLE
 
