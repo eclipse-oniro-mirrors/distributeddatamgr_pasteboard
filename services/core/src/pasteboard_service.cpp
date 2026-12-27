@@ -20,6 +20,7 @@
 #include "pasteboard_distributed_manager.h"
 #include "pasteboard_remote_data_manager.h"
 #include "pasteboard_delay_handler.h"
+#include "pasteboard_share_option_manager.h"
 
 #include "input_event_callback.h"
 #include "pasteboard_account_state_subscriber.h"
@@ -108,8 +109,6 @@ constexpr const char *FAIL_TO_GET_TIME_STAMP = "FAIL_TO_GET_TIME_STAMP";
 constexpr const char *SECURE_PASTE_PERMISSION = "ohos.permission.SECURE_PASTE";
 constexpr const char *READ_PASTEBOARD_PERMISSION = "ohos.permission.READ_PASTEBOARD";
 constexpr const char *TRANSMIT_CONTROL_PROP_KEY = "persist.distributed_scene.datafiles_trans_ctrl";
-constexpr const char *MANAGE_PASTEBOARD_APP_SHARE_OPTION_PERMISSION =
-    "ohos.permission.MANAGE_PASTEBOARD_APP_SHARE_OPTION";
 constexpr const char *GET_DATA_APP = "GET_DATA_APP";
 constexpr const char *NETWORK_DEV_NUM = "NETWORK_DEV_NUM";
 constexpr const char *COVER_DELAY_DATA = "COVER_DELAY_DATA";
@@ -155,6 +154,7 @@ PasteboardService::PasteboardService(): SystemAbility(PASTEBOARD_SERVICE_ID, tru
     remoteDataManager_ = std::make_unique<PasteboardRemoteDataManager>(*this);
     dataHandler_ = std::make_unique<PasteboardDataHandler>(*this);
     delayHandler_ = std::make_unique<PasteboardDelayHandler>(*this);
+    shareOptionManager_ = std::make_unique<PasteboardShareOptionManager>(*this);
 }
 
 PasteboardService::~PasteboardService()
@@ -1355,72 +1355,18 @@ void PasteboardService::RemoveAllObserver(int32_t userId, ObserverMap &observerM
 
 int32_t PasteboardService::SetGlobalShareOption(const std::unordered_map<uint32_t, int32_t> &globalShareOptions)
 {
-    if (!IsCallerUidValid()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "No Permission");
-        return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-    }
-    std::map<uint32_t, ShareOption> shareOptions;
-    for (const auto& pair : globalShareOptions) {
-        uint32_t key = pair.first;
-        int32_t value = pair.second;
-        if (value >= InApp && value <= CrossDevice) {
-            shareOptions[key] = static_cast<ShareOption>(value);
-        }
-    }
-    for (const auto &[tokenId, shareOption] : shareOptions) {
-        GlobalShareOption option = {.source = MDM, .shareOption = shareOption};
-        globalShareOptions_.InsertOrAssign(tokenId, option);
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Set %{public}zu global shareOption.", globalShareOptions.size());
-    return ERR_OK;
+    return shareOptionManager_->SetGlobalShareOption(globalShareOptions);
 }
 
 int32_t PasteboardService::RemoveGlobalShareOption(const std::vector<uint32_t> &tokenIds)
 {
-    if (!IsCallerUidValid()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "No Permission");
-        return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-    }
-    int32_t count = 0;
-    for (const uint32_t &tokenId : tokenIds) {
-        globalShareOptions_.ComputeIfPresent(tokenId, [&count](const uint32_t &key, GlobalShareOption &value) {
-            count++;
-            return false;
-        });
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Remove %{public}d global shareOption.", count);
-    return ERR_OK;
+    return shareOptionManager_->RemoveGlobalShareOption(tokenIds);
 }
 
 int32_t PasteboardService::GetGlobalShareOption(const std::vector<uint32_t> &tokenIds,
     std::unordered_map<uint32_t, int32_t>& funcResult)
 {
-    if (!IsCallerUidValid()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "No Permission");
-        funcResult = {};
-        return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-    }
-    std::map<uint32_t, ShareOption> result;
-    if (tokenIds.empty()) {
-        globalShareOptions_.ForEach([&result](const uint32_t &key, GlobalShareOption &value) {
-            result[key] = value.shareOption;
-            return false;
-        });
-        for (const auto &pair : result) {
-            funcResult[pair.first] = static_cast<int32_t>(pair.second);
-        }
-        return ERR_OK;
-    }
-    for (const uint32_t &tokenId : tokenIds) {
-        globalShareOptions_.ComputeIfPresent(tokenId, [&result](const uint32_t &key, GlobalShareOption &value) {
-            result[key] = value.shareOption;
-            return true;
-        });
-    }
-    for (const auto &pair : result) {
-        funcResult[pair.first] = static_cast<int32_t>(pair.second);
-    }
-    return ERR_OK;
+    return shareOptionManager_->GetGlobalShareOption(tokenIds, funcResult);
 }
 
 bool PasteboardService::IsSystemAppByFullTokenID(uint64_t tokenId)
@@ -1431,66 +1377,12 @@ bool PasteboardService::IsSystemAppByFullTokenID(uint64_t tokenId)
 
 int32_t PasteboardService::SetAppShareOptions(int32_t shareOptions)
 {
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(PasteData::IsValidShareOption(shareOptions),
-        static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
-        "shareOptions invalid, shareOptions=%{public}d", shareOptions);
-    auto fullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    auto tokenId = IPCSkeleton::GetCallingTokenID();
-    if (!IsSystemAppByFullTokenID(fullTokenId)) {
-        if (shareOptions != ShareOption::InApp) {
-            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "param is invalid");
-            return static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR);
-        }
-        auto isManageGrant = PermissionUtils::IsPermissionGranted(MANAGE_PASTEBOARD_APP_SHARE_OPTION_PERMISSION,
-            tokenId);
-        if (!isManageGrant) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "No permission, token id: 0x%{public}x.", tokenId);
-            return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-        }
-    }
-    GlobalShareOption option = {.source = APP, .shareOption = static_cast<ShareOption>(shareOptions)};
-    auto isAbsent = globalShareOptions_.ComputeIfAbsent(tokenId, [&option](const uint32_t &tokenId) {
-        return option;
-    });
-    if (!isAbsent) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Settings already exist, token id: 0x%{public}x.", tokenId);
-        return static_cast<int32_t>(PasteboardError::INVALID_OPERATION_ERROR);
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Set token id: 0x%{public}x share options: %{public}d success.",
-        tokenId, shareOptions);
-    return 0;
+    return shareOptionManager_->SetAppShareOptions(shareOptions);
 }
 
 int32_t PasteboardService::RemoveAppShareOptions()
 {
-    auto fullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    auto tokenId = IPCSkeleton::GetCallingTokenID();
-    if (!IsSystemAppByFullTokenID(fullTokenId)) {
-        auto isManageGrant = PermissionUtils::IsPermissionGranted(MANAGE_PASTEBOARD_APP_SHARE_OPTION_PERMISSION,
-            tokenId);
-        if (!isManageGrant) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "No permission, token id: 0x%{public}x.", tokenId);
-            return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-        }
-    }
-    std::map<uint32_t, GlobalShareOption> result;
-    globalShareOptions_.ComputeIfPresent(tokenId, [&result](const uint32_t &key, GlobalShareOption &value) {
-        result[key] = value;
-        return true;
-    });
-    if (!result.empty()) {
-        if (result[tokenId].source == APP) {
-            globalShareOptions_.Erase(tokenId);
-            PASTEBOARD_HILOGI(
-                PASTEBOARD_MODULE_SERVICE, "Remove token id: 0x%{public}x share options success.", tokenId);
-            return 0;
-        } else {
-            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Can not remove token id: 0x%{public}x.", tokenId);
-            return 0;
-        }
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "This token id: 0x%{public}x not set.", tokenId);
-    return 0;
+    return shareOptionManager_->RemoveAppShareOptions();
 }
 
 void PasteboardService::UpdateShareOption(PasteData &pasteData)

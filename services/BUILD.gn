@@ -103,6 +103,7 @@ ohos_shared_library("pasteboard_service") {
     "core/src/p2p_link_manager.cpp",
     "core/src/pasteboard_pattern.cpp",
     "core/src/pasteboard_service.cpp",
+    "core/src/pasteboard_share_option_manager.cpp",
     "core/src/pasteboard_user_context.cpp",
     "core/src/pasteboard_window_manager.cpp",
     "${pasteboard_innerkits_path}/src/pasteboard_virtual_entry.cpp",
