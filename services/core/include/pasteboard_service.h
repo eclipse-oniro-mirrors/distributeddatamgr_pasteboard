@@ -41,7 +41,6 @@
 #endif
 #include "pasteboard_dfx_manager.h"
 #include "pasteboard_dump_helper.h"
-#include "pasteboard_remote_data_manager.h"
 #include "pasteboard_event_common.h"
 #include "paste_data_info.h"
 #include "pasteboard_service_stub.h"
@@ -59,7 +58,6 @@ class PasteboardFuseManager;
 class PasteboardObserverManager;
 class PasteboardUriPermissionManager;
 class PasteboardUserContextManager;
-class PasteboardDistributedManager;
 struct FuseNode;
 
 constexpr int32_t RESULT_OK = 0;
@@ -208,8 +206,6 @@ private:
     friend class PasteboardObserverManager;
     friend class PasteboardUriPermissionManager;
     friend class PasteboardUserContextManager;
-    friend class PasteboardDistributedManager;
-    friend class PasteboardRemoteDataManager;
     std::atomic<bool> isCritical_ = false;
     std::mutex saMutex_;
     using Event = ClipPlugin::GlobalEvent;
@@ -287,7 +283,26 @@ private:
         PasteboardService &service_;
     };
 
-    using RemoteDataTaskManager = PasteboardRemoteDataManager::RemoteDataTaskManager;
+    class RemoteDataTaskManager {
+    public:
+        struct TaskContext {
+            std::atomic<bool> pasting_ = false;
+            ConcurrentMap<uint32_t, std::shared_ptr<BlockObject<bool>>> getDataBlocks_;
+            std::shared_ptr<PasteDateTime> data_;
+        };
+        using DataTask = std::pair<std::shared_ptr<PasteboardService::RemoteDataTaskManager::TaskContext>, bool>;
+        DataTask GetRemoteDataTask(const Event &event);
+        bool IsRemoteDataPasting(const Event &event);
+        bool HasRunningTask();
+        void Notify(const Event &event, std::shared_ptr<PasteDateTime> data);
+        void ClearRemoteDataTask(const Event &event);
+        std::shared_ptr<PasteDateTime> WaitRemoteData(const Event &event);
+
+    private:
+        std::atomic<uint32_t> mapKey_ = 0;
+        std::mutex mutex_;
+        std::map<std::string, std::shared_ptr<TaskContext>> dataTasks_;
+    };
 
     struct classcomp {
         bool operator()(const sptr<IPasteboardChangedObserver> &l, const sptr<IPasteboardChangedObserver> &r) const
@@ -524,8 +539,6 @@ private:
     std::unique_ptr<PasteboardObserverManager> observerManager_;
     std::unique_ptr<PasteboardUriPermissionManager> uriPermissionManager_;
     std::unique_ptr<PasteboardUserContextManager> userContextManager_;
-    std::unique_ptr<PasteboardDistributedManager> distributedManager_;
-    std::unique_ptr<PasteboardRemoteDataManager> remoteDataManager_;
     ConcurrentMap<int32_t, uint64_t> copyTime_;
     std::set<uint32_t> readBundles_;
     std::shared_ptr<PasteBoardCommonEventSubscriber> commonEventSubscriber_ = nullptr;
@@ -597,6 +610,7 @@ private:
     DistributedModuleConfig moduleConfig_;
     int32_t uid_ = -1;
     std::atomic<int64_t> maxLocalCapacity_ = DEFAULT_LOCAL_CAPACITY * SIZE_K * SIZE_K;
+    RemoteDataTaskManager taskMgr_;
     std::atomic<pid_t> setPasteDataUId_ = 0;
     static constexpr pid_t TEST_SERVER_UID = 3500;
     std::mutex eventMutex_;
