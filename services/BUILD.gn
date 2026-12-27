@@ -95,6 +95,7 @@ ohos_shared_library("pasteboard_service") {
     "core/src/pasteboard_fuse_manager.cpp",
     "core/src/pasteboard_hml_manager.cpp",
     "core/src/pasteboard_observer_manager.cpp",
+    "core/src/pasteboard_remote_data_manager.cpp",
     "core/src/pasteboard_uri_permission_manager.cpp",
     "core/src/pasteboard_user_context_manager.cpp",
     "core/src/p2p_link_manager.cpp",
