@@ -17,6 +17,7 @@
 #include "pasteboard_observer_manager.h"
 #include "pasteboard_uri_permission_manager.h"
 #include "pasteboard_user_context_manager.h"
+#include "pasteboard_distributed_manager.h"
 
 #include "input_event_callback.h"
 #include "pasteboard_account_state_subscriber.h"
@@ -116,19 +117,16 @@ constexpr int32_t INVALID_VERSION = -1;
 constexpr int32_t ADD_PERMISSION_CHECK_SDK_VERSION = 12;
 constexpr int32_t CONTROL_TYPE_ALLOW_SEND_RECEIVE = 1;
 constexpr uint32_t MAX_RECOGNITION_LENGTH = 1000;
-constexpr int32_t DEVICE_COLLABORATION_UID = 5521;
 constexpr uint64_t SYSTEM_APP_MASK = (static_cast<uint64_t>(1) << 32);
 constexpr uint32_t MAX_BUNDLE_NAME_LENGTH = 127;
 constexpr int64_t MIN_ASHMEM_DATA_SIZE = 32 * 1024;
 constexpr int32_t E_OK_OPERATION = 0;
 constexpr uid_t ANCO_SERVICE_BROKER_UID = 5557;
 constexpr float RECALCULATE_DATA_SIZE = 0.9;
-constexpr uint16_t MAX_TRANSFER_SIZE = 1300;
 constexpr const char *FUSE_URI_SCHEME = "file";
 constexpr const char *FUSE_URI_PATH = "/data/service/el2/clipboard_fuse/files";
 
 const bool G_REGISTER_RESULT = SystemAbility::MakeAndRegisterAbility(new PasteboardService());
-const std::string CONSTRAINT = "constraint.distributed.transmission.outgoing";
 } // namespace
 using namespace Security::AccessToken;
 using namespace OHOS::AppFileService::ModuleRemoteFileShare;
@@ -151,6 +149,7 @@ PasteboardService::PasteboardService(): SystemAbility(PASTEBOARD_SERVICE_ID, tru
     observerManager_ = std::make_unique<PasteboardObserverManager>(*this);
     uriPermissionManager_ = std::make_unique<PasteboardUriPermissionManager>(*this);
     userContextManager_ = std::make_unique<PasteboardUserContextManager>(*this);
+    distributedManager_ = std::make_unique<PasteboardDistributedManager>(*this);
 }
 
 PasteboardService::~PasteboardService()
@@ -480,11 +479,7 @@ void PasteboardService::OnRemoveDeviceProfile()
 
 void PasteboardService::HandleWifiOffAndClearDistributedEvent(int32_t userId)
 {
-    bool isdeviceCollabSwitch = switch_.GetDeviceCollabSwitch(userId);
-    PASTEBOARD_CHECK_AND_RETURN_LOGD(!isdeviceCollabSwitch, PASTEBOARD_MODULE_SERVICE,
-        "wifi off but DeviceCollabSwitch is on");
-    PASTEBOARD_CHECK_AND_RETURN_LOGD(IsValidCurrentEvent(), PASTEBOARD_MODULE_SERVICE, "wifi off but no valid event");
-    CleanDistributedData(userId);
+    distributedManager_->HandleWifiOffAndClearDistributedEvent(userId);
 }
 
 void PasteboardService::ReportUeCopyEvent(PasteData &pasteData, int64_t dataSize, int32_t result)
@@ -2320,152 +2315,27 @@ int32_t PasteboardService::DetectPatterns(const std::vector<Pattern> &patternsTo
 
 std::pair<int32_t, ClipPlugin::GlobalEvent> PasteboardService::GetValidDistributeEvent(int32_t user)
 {
-    Event evt;
-    std::shared_ptr<ClipPlugin> plugin = nullptr;
-    {
-        std::lock_guard<decltype(mutex)> lockGuard(mutex);
-        plugin = clipPlugin_;
-    }
-    if (plugin == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "plugin is null");
-        return std::make_pair(static_cast<int32_t>(PasteboardError::PLUGIN_IS_NULL), evt);
-    }
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(plugin->IsWiFiEnable(),
-        std::make_pair(static_cast<int32_t>(PasteboardError::GET_LOCAL_DATA), evt), PASTEBOARD_MODULE_SERVICE,
-        "wifi is disabled");
-#ifdef PB_COCKPIT_PLATFORM_ENABLE
-    auto events = plugin->GetTopEvents(1, user);
-#else
-    auto events = plugin->GetTopEvents(1, ERROR_USERID);
-#endif
-    if (events.empty()) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "plugin event is empty");
-        return std::make_pair(static_cast<int32_t>(PasteboardError::PLUGIN_EVENT_EMPTY), evt);
-    }
-    evt = events[0];
-    auto currentEvent = GetCurrentEvent();
-    if (evt.deviceId == DMAdapter::GetInstance().GetLocalNetworkId() || evt.expiration < currentEvent.expiration) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "get local data");
-        return std::make_pair(static_cast<int32_t>(PasteboardError::GET_LOCAL_DATA), evt);
-    }
-    if (evt.account != AccountManager::GetInstance().GetCurrentAccount()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "account error");
-        return std::make_pair(static_cast<int32_t>(PasteboardError::INVALID_EVENT_ACCOUNT), evt);
-    }
-#ifdef PB_DEVICE_MANAGER_ENABLE
-    DmDeviceInfo remoteDevice;
-    int32_t ret = DMAdapter::GetInstance().GetRemoteDeviceInfo(evt.deviceId, remoteDevice);
-    if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "deviceId: %{public}.6s is offline", evt.deviceId.c_str());
-        return std::make_pair(ret, evt);
-    }
-
-    if (evt.deviceId == currentEvent.deviceId && evt.seqId == currentEvent.seqId &&
-        evt.expiration == currentEvent.expiration) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "get same remote data");
-        return std::make_pair(static_cast<int32_t>(PasteboardError::GET_SAME_REMOTE_DATA), evt);
-    }
-    uint64_t curTime =
-        static_cast<uint64_t>(PasteBoardTime::GetBootTimeMs());
-    ret = evt.status == ClipPlugin::EVT_NORMAL ? ret : static_cast<int32_t>(PasteboardError::INVALID_EVENT_STATUS);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE((curTime != 0 && evt.expiration != EXPIRATION_INTERVAL),
-        std::make_pair(static_cast<int32_t>(PasteboardError::GET_BOOTTIME_FAILED), evt),
-        PASTEBOARD_MODULE_SERVICE, "Failed to get the time."
-        "expiration = %{public}" PRIu64 ", curTime = %{public}" PRIu64, evt.expiration, curTime);
-    ret = curTime < evt.expiration ? ret : static_cast<int32_t>(PasteboardError::DATA_EXPIRED_ERROR);
-    return std::make_pair(ret, evt);
-#else
-    return std::make_pair(static_cast<int32_t>(PasteboardError::NOT_SUPPORT), evt);
-#endif
+    return distributedManager_->GetValidDistributeEvent(user);
 }
 
 int32_t PasteboardService::GetRemoteMimeTypes(std::vector<std::string> &mimeTypes, const Event &event)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "version=%{public}d, get remote mimeTypes", event.version);
-    auto clipPlugin = GetClipPlugin();
-    if (clipPlugin == nullptr) {
-        return static_cast<int32_t>(PasteboardError::PLUGIN_IS_NULL);
-    }
-    std::vector<uint8_t> rawData;
-    auto result = clipPlugin->GetMimeTypes(rawData, event);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(result == static_cast<int32_t>(PasteboardError::E_OK),
-        result, PASTEBOARD_MODULE_SERVICE, "get mimeTypes from plugin failed, result=%{public}d.", result);
-    if (event.version == ClipPlugin::InfoType::MIMETYPE) {
-        mimeTypes = DecodeMimeTypes(rawData);
-    } else {
-        PasteData pasteData;
-        pasteData.Decode(rawData);
-        mimeTypes = pasteData.GetMimeTypes();
-    }
-    return ERR_OK;
+    return distributedManager_->GetRemoteMimeTypes(mimeTypes, event);
 }
 
 bool PasteboardService::HasRemoteDataType(const std::string &mimeType, const Event &event)
 {
-    std::vector<std::string> mimeTypes;
-    if (GetRemoteMimeTypes(mimeTypes, event) != ERR_OK) {
-        return false;
-    }
-    return std::find(mimeTypes.begin(), mimeTypes.end(), mimeType) != mimeTypes.end();
+    return distributedManager_->HasRemoteDataType(mimeType, event);
 }
 
 std::vector<std::string> PasteboardService::GetLocalMimeTypes()
 {
-    auto userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
-    auto it = clips_.Find(userId);
-    if (!it.first) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "can not find data. userId: %{public}d", userId);
-        return {};
-    }
-    if (it.second == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "data is nullptr. userId: %{public}d", userId);
-        return {};
-    }
-    auto tokenId = IPCSkeleton::GetCallingTokenID();
-    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
-    auto ret = IsDataValid(*(it.second), tokenId, userId);
-    if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "pasteData is invalid, tokenId is %{public}d, userId: %{public}d, ret is %{public}d",
-            tokenId, userId, ret);
-        return {};
-    }
-    return it.second->GetMimeTypes();
+    return distributedManager_->GetLocalMimeTypes();
 }
 
 bool PasteboardService::HasLocalDataType(const std::string &mimeType, uint32_t tokenId, int32_t userId)
 {
-    auto it = clips_.Find(userId);
-    if (!it.first) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "can not find data. userId: %{public}d, mimeType: %{public}s",
-            userId, mimeType.c_str());
-        return false;
-    }
-    if (it.second == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "data is nullptr. userId: %{public}d, mimeType: %{public}s",
-            userId, mimeType.c_str());
-        return false;
-    }
-    auto screenStatus = GetScreenStatus(userId);
-    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
-    auto ret = IsDataValid(*(it.second), tokenId, userId);
-    if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "pasteData is invalid, tokenId is %{public}d, userId: %{public}d,"
-            "mimeType: %{public}s, ret is %{public}d",
-            tokenId, userId, mimeType.c_str(), ret);
-        return false;
-    }
-    if (it.second->GetScreenStatus() > screenStatus) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-            "current screen is %{public}d, set data screen is %{public}d."
-            "userId: %{public}d, mimeType: %{public}s",
-            screenStatus, it.second->GetScreenStatus(), userId, mimeType.c_str());
-        return false;
-    }
-    std::vector<std::string> mimeTypes = it.second->GetMimeTypes();
-    auto isExistType = std::find(mimeTypes.begin(), mimeTypes.end(), mimeType) != mimeTypes.end();
-    return isExistType;
+    return distributedManager_->HasLocalDataType(mimeType, tokenId, userId);
 }
 
 int32_t PasteboardService::IsRemoteData(bool &funcResult)
@@ -3472,249 +3342,40 @@ void PasteboardService::GetPasteDataDot(PasteData &pasteData, const std::string 
     dfxManager_->GetPasteDataDot(pasteData, bundleName, userId);
 }
 
-static std::pair<std::shared_ptr<PasteData>, PasteDateResult> MakeRemoteTaskError()
-{
-    PasteDateResult result;
-    result.syncTime = -1;
-    result.errorCode = static_cast<int32_t>(PasteboardError::REMOTE_TASK_ERROR);
-    return std::make_pair(nullptr, result);
-}
-
 std::pair<std::shared_ptr<PasteData>, PasteDateResult> PasteboardService::GetDistributedData(
     const Event &event, int32_t user)
 {
-    if (!IsCallerOnMainDisplay(user)) {
-        return MakeRemoteTaskError();
-    }
-    auto clipPlugin = GetClipPlugin();
-    PasteDateResult pasteDateResult;
-    if (clipPlugin == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clipPlugin null.");
-        return MakeRemoteTaskError();
-    }
-    std::vector<uint8_t> rawData;
-    auto result = clipPlugin->GetPasteData(event, rawData);
-    if (result.first != 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get data failed");
-        Reporter::GetInstance().PasteboardFault().Report({ user, "GET_REMOTE_DATA_FAILED" });
-        pasteDateResult.syncTime = -1;
-        pasteDateResult.errorCode = result.first;
-        return std::make_pair(nullptr, pasteDateResult);
-    }
-    if (static_cast<int64_t>(rawData.size()) > maxLocalCapacity_.load()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "remote dataSize exceeded, dataSize=%{public}zu", rawData.size());
-        pasteDateResult.syncTime = 0;
-        pasteDateResult.errorCode = static_cast<int32_t>(PasteboardError::REMOTE_DATA_SIZE_EXCEEDED);
-        return std::make_pair(nullptr, pasteDateResult);
-    }
-    SetCurrentEvent(std::move(event));
-    std::shared_ptr<PasteData> pasteData = std::make_shared<PasteData>();
-    pasteData->Decode(rawData);
-    pasteData->SetOriginAuthority(std::make_pair(pasteData->GetBundleName(), pasteData->GetAppIndex()));
-    pasteData->rawDataSize_ = static_cast<int64_t>(rawData.size());
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "set remote data, dataSize=%{public}" PRId64, pasteData->rawDataSize_);
-    for (size_t i = 0; i < pasteData->GetRecordCount(); i++) {
-        auto item = pasteData->GetRecordAt(i);
-        if (item == nullptr || item->GetConvertUri().empty()) {
-            continue;
-        }
-        if (item->GetOriginUri() == nullptr) {
-            item->SetConvertUri("");
-            continue;
-        }
-        item->isConvertUriFromRemote = true;
-    }
-    pasteDateResult.syncTime = result.second;
-    pasteDateResult.errorCode = static_cast<int32_t>(PasteboardError::E_OK);
-    return std::make_pair(pasteData, pasteDateResult);
+    return distributedManager_->GetDistributedData(event, user);
 }
 
 bool PasteboardService::IsConstraintEnabled(int32_t user)
 {
-    bool isConstraintEnabled = false;
-    ErrCode err = AccountSA::OsAccountManager::CheckOsAccountConstraintEnabled(user, CONSTRAINT, isConstraintEnabled);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(
-        err == ERR_OK, false, PASTEBOARD_MODULE_SERVICE, "CheckOsAccountConstraintEnabled failed, %{public}d", err);
-    return isConstraintEnabled;
+    return distributedManager_->IsConstraintEnabled(user);
 }
 
 bool PasteboardService::IsDisallowDistributed()
 {
-    pid_t uid = IPCSkeleton::GetCallingUid();
-    if (uid == DEVICE_COLLABORATION_UID) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "uid from device collaboration");
-        return true;
-    }
-    return false;
+    return distributedManager_->IsDisallowDistributed();
 }
 
 bool PasteboardService::IsNeedLink(PasteData &data)
 {
-    for (const auto &record : data.AllRecords()) {
-        if (record == nullptr) {
-            continue;
-        }
-        auto uri = record->GetConvertUri();
-        if (uri.empty()) {
-            continue;
-        }
-        if (uri.find("networkid=") != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
+    return distributedManager_->IsNeedLink(data);
 }
 
 bool PasteboardService::SetDistributedData(int32_t user, PasteData &data)
 {
-    if (SecurityGuardAdapter::GetInstance().ShouldRestrictDistributedData()) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "authClientInfo present, data stays on device.");
-        return false;
-    }
-    auto networkId = DMAdapter::GetInstance().GetLocalNetworkId();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!networkId.empty(), false, PASTEBOARD_MODULE_SERVICE, "networkId is empty.");
-    Event event;
-    event.user = user;
-    event.seqId = ++sequenceId_;
-    auto expiration = PasteBoardTime::GetBootTimeMs() + EXPIRATION_INTERVAL;
-    event.expiration = static_cast<uint64_t>(expiration);
-    event.deviceId = networkId;
-    event.account = AccountManager::GetInstance().GetCurrentAccount();
-    event.status = ClipPlugin::EVT_NORMAL;
-    event.dataType = data.GetMimeTypes();
-    event.isDelay = data.IsDelayRecord();
-    event.dataId = data.GetDataId();
-    SetCurrentEvent(event);
-
-    if (IsConstraintEnabled(user) || IsDisallowDistributed()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "not allowed to send, user:%{public}d", user);
-        return false;
-    }
-    if (!IsCallerOnMainDisplay(user)) {
-        return false;
-    }
-    auto clipPlugin = GetClipPlugin();
-    if (clipPlugin == nullptr) {
-        RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_CHECK_ONLINE_DEVICE, DFX_SUCCESS);
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clip plugin is null, dataId:%{public}u", data.GetDataId());
-        return false;
-    }
-    ShareOption shareOpt = data.GetShareOption();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(shareOpt != ShareOption::InApp, false, PASTEBOARD_MODULE_SERVICE,
-        "data share option is in app, dataId:%{public}u", data.GetDataId());
-    if (CheckMdmShareOption(data)) {
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(shareOpt != ShareOption::LocalDevice, false, PASTEBOARD_MODULE_SERVICE,
-            "data share option is local device, dataId:%{public}u", data.GetDataId());
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "dataId:%{public}u, seqId:%{public}hu, isDelay:%{public}d,"
-        "expiration:%{public}" PRIu64, event.dataId, event.seqId, event.isDelay, event.expiration);
-    return SetCurrentDistributedData(data, event);
+    return distributedManager_->SetDistributedData(user, data);
 }
 
 bool PasteboardService::SetCurrentDistributedData(PasteData &data, Event event)
 {
-    std::thread thread([this, data, event]() mutable {
-        {
-            std::lock_guard<std::mutex> lock(setDistributedMemory_.mutex);
-            setDistributedMemory_.latestEvent = event;
-            setDistributedMemory_.latestData = std::make_shared<PasteData>(data);
-            PASTEBOARD_CHECK_AND_RETURN_LOGD(!setDistributedMemory_.isRunning, PASTEBOARD_MODULE_SERVICE, "running");
-            setDistributedMemory_.isRunning = true;
-        }
-        bool isNeedCheck = false;
-        while (true) {
-            auto block = std::make_shared<BlockObject<bool>>(SET_DISTRIBUTED_DATA_INTERVAL, false);
-            {
-                std::lock_guard<std::mutex> lock(setDistributedMemory_.mutex);
-                if ((setDistributedMemory_.currentEvent.seqId == setDistributedMemory_.latestEvent.seqId
-                        && isNeedCheck) || setDistributedMemory_.latestData == nullptr) {
-                    setDistributedMemory_.latestData = nullptr;
-                    setDistributedMemory_.isRunning = false;
-                    break;
-                }
-            }
-            if (!isNeedCheck) {
-                isNeedCheck = true;
-            }
-            std::thread innerThread([this, block]() mutable {
-                auto result = SetCurrentData();
-                block->SetValue(true);
-            });
-            PasteBoardCommonUtils::SetThreadTaskName(innerThread, "SetCurrentData");
-            innerThread.detach();
-            bool ret = block->GetValue();
-            if (!ret) {
-                PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SetCurrentData timeout,seqId:%{public}hu", event.seqId);
-            }
-        }
-    });
-    PasteBoardCommonUtils::SetThreadTaskName(thread, "SetDistributeDa");
-    thread.detach();
-    return true;
+    return distributedManager_->SetCurrentDistributedData(data, event);
 }
 
 bool PasteboardService::SetCurrentData()
 {
-    PasteData currentData;
-    Event currentEvent;
-    {
-        std::lock_guard<std::mutex> lock(setDistributedMemory_.mutex);
-        if (setDistributedMemory_.latestData == nullptr) {
-            return false;
-        }
-        setDistributedMemory_.currentEvent = setDistributedMemory_.latestEvent;
-        currentEvent = setDistributedMemory_.currentEvent;
-        currentData = *setDistributedMemory_.latestData;
-    }
-    auto clipPlugin = GetClipPlugin();
-    if (clipPlugin == nullptr) {
-        RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_CHECK_ONLINE_DEVICE, DFX_SUCCESS);
-        PASTEBOARD_HILOGE(
-            PASTEBOARD_MODULE_SERVICE, "clip plugin is null, dataId:%{public}u", currentData.GetDataId());
-        return false;
-    }
-    RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_LOAD_DISTRIBUTED_PLUGIN, DFX_SUCCESS);
-    bool needFull = currentData.IsDelayRecord() &&
-        moduleConfig_.GetRemoteDeviceMinVersion() == DistributedModuleConfig::Version::VERSION_FOUR;
-    if (needFull) {
-        GetFullDelayPasteData(currentEvent.user, currentData);
-        currentEvent.isDelay = false;
-        {
-            std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
-            std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(currentData.GetOriginAuthority());
-            PasteboardWebController::GetInstance().SplitWebviewPasteData(
-                currentData, bundleIndex, currentData.userId_);
-            PasteboardWebController::GetInstance().SetWebviewPasteData(currentData, bundleIndex);
-            PasteboardWebController::GetInstance().CheckAppUriPermission(currentData);
-        }
-    }
-    GenerateDistributedUri(currentData);
-    currentEvent.notNeedLink = !IsNeedLink(currentData);
-    std::vector<uint8_t> rawData;
-    auto remoteVersionMin = moduleConfig_.GetRemoteDeviceMinVersion();
-    {
-        std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
-        if (!currentData.Encode(rawData, remoteVersionMin <= DistributedModuleConfig::Version::VERSION_FIVE)) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-                "distributed data encode failed, dataId:%{public}u, seqId:%{public}hu",
-                currentEvent.dataId, currentEvent.seqId);
-            return false;
-        }
-    }
-    if (currentData.IsDelayRecord() && !needFull) {
-        clipPlugin->RegisterDelayCallback(
-            std::bind(&PasteboardService::GetDistributedDelayData, this, std::placeholders::_1,
-                std::placeholders::_2, std::placeholders::_3),
-            std::bind(&PasteboardService::GetDistributedDelayEntry, this, std::placeholders::_1,
-                std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
-    }
-    std::vector<uint8_t> rawMimeTypes;
-    if (rawData.size() > MAX_TRANSFER_SIZE) {
-        auto mimeTypes = currentData.GetMimeTypes();
-        rawMimeTypes = EncodeMimeTypes(mimeTypes);
-    }
-    clipPlugin->SetPasteData(currentEvent, rawData, remoteVersionMin, rawMimeTypes);
-    return true;
+    return distributedManager_->SetCurrentData();
 }
 
 int32_t PasteboardService::GetDistributedDelayEntry(const Event &evt, uint32_t recordId, const std::string &utdId,
@@ -4196,26 +3857,7 @@ void PasteboardService::GenerateDistributedUri(PasteData &data)
 
 std::shared_ptr<ClipPlugin> PasteboardService::GetClipPlugin()
 {
-    auto isOn = moduleConfig_.IsOn();
-    if (isOn) {
-        auto isSupported = securityLevel_.IsSupportedDistributed(false);
-        if (!isSupported) {
-            return nullptr;
-        }
-    }
-    std::lock_guard<decltype(mutex)> lockGuard(mutex);
-    if (!isOn || clipPlugin_ != nullptr) {
-        return clipPlugin_;
-    }
-    Loader loader;
-    loader.LoadComponents();
-    auto release = [this](ClipPlugin *plugin) {
-        ClipPlugin::DestroyPlugin(PLUGIN_NAME, plugin);
-    };
-
-    clipPlugin_ = std::shared_ptr<ClipPlugin>(ClipPlugin::CreatePlugin(PLUGIN_NAME), release);
-    InitPlugin(clipPlugin_);
-    return clipPlugin_;
+    return distributedManager_->GetClipPlugin();
 }
 
 bool PasteboardService::IsCallerOnMainDisplay(int32_t userId)
@@ -4225,85 +3867,27 @@ bool PasteboardService::IsCallerOnMainDisplay(int32_t userId)
 
 void PasteboardService::CleanDistributedData(int32_t user)
 {
-    if (!IsCallerOnMainDisplay(user)) {
-        return;
-    }
-    auto clipPlugin = GetClipPlugin();
-    if (clipPlugin == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clipPlugin null.");
-        return;
-    }
-    clipPlugin->Clear(user);
+    distributedManager_->CleanDistributedData(user);
 }
 
 bool PasteboardService::IsValidCurrentEvent()
 {
-    auto expiration = PasteBoardTime::GetBootTimeMs();
-    auto currentEvent = GetCurrentEvent();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGD(static_cast<uint64_t>(expiration) < currentEvent.expiration,
-        false, PASTEBOARD_MODULE_SERVICE, "event is invalid");
-    return true;
+    return distributedManager_->IsValidCurrentEvent();
 }
 
 void PasteboardService::CloseDistributedStore(int32_t user, bool isNeedClear)
 {
-    if (!IsCallerOnMainDisplay(user)) {
-        return;
-    }
-    std::lock_guard<decltype(mutex)> lockGuard(mutex);
-    PASTEBOARD_CHECK_AND_RETURN_LOGE(clipPlugin_ != nullptr, PASTEBOARD_MODULE_SERVICE, "clipPlugin is null");
-    if (isNeedClear) {
-        clipPlugin_->Clear(user);
-    }
-    clipPlugin_->Close(user);
+    distributedManager_->CloseDistributedStore(user, isNeedClear);
 }
 
 void PasteboardService::OnConfigChange(bool isOn)
 {
-    std::thread thread([=]() {
-        OnConfigChangeInner(isOn);
-    });
-    PasteBoardCommonUtils::SetThreadTaskName(thread, "OnConfigChange");
-    thread.detach();
+    distributedManager_->OnConfigChange(isOn);
 }
 
 void PasteboardService::OnConfigChangeInner(bool isOn)
 {
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ConfigChange isOn: %{public}d.", isOn);
-    if (!isOn) {
-        p2pLinkManager_.CloseAll();
-        {
-            std::lock_guard<std::mutex> tmpMutex(pasteSessionsMutex_);
-            pasteSessions_.Clear();
-        }
-    }
-    std::lock_guard<decltype(mutex)> lockGuard(mutex);
-    if (!isOn) {
-        PASTEBOARD_CHECK_AND_RETURN_LOGE(clipPlugin_ != nullptr, PASTEBOARD_MODULE_SERVICE, "clipPlugin is null");
-        int32_t userId = ResolveMainDisplayUserId();
-        PASTEBOARD_CHECK_AND_RETURN_LOGE(userId != ERROR_USERID, PASTEBOARD_MODULE_SERVICE,
-            "main display user invalid");
-        clipPlugin_->Close(userId);
-        clipPlugin_ = nullptr;
-        return;
-    }
-    SetCriticalTimer();
-    auto isSupported = securityLevel_.IsSupportedDistributed(true);
-    if (!isSupported) {
-        return;
-    }
-    if (clipPlugin_ != nullptr) {
-        return;
-    }
-    SubscribeKeyboardEvent();
-    Loader loader;
-    loader.LoadComponents();
-    auto release = [this](ClipPlugin *plugin) {
-        ClipPlugin::DestroyPlugin(PLUGIN_NAME, plugin);
-    };
-
-    clipPlugin_ = std::shared_ptr<ClipPlugin>(ClipPlugin::CreatePlugin(PLUGIN_NAME), release);
-    InitPlugin(clipPlugin_);
+    distributedManager_->OnConfigChangeInner(isOn);
 }
 
 std::string PasteboardService::GetAppLabel(uint32_t tokenId)
@@ -4390,16 +3974,7 @@ sptr<AppExecFwk::IBundleMgr> PasteboardService::GetAppBundleManager()
 
 void PasteboardService::ChangeStoreStatus(int32_t userId)
 {
-    PasteboardService::currentUserId_.store(userId);
-    if (!IsCallerOnMainDisplay(userId)) {
-        return;
-    }
-    auto clipPlugin = GetClipPlugin();
-    if (clipPlugin == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clipPlugin null.");
-        return;
-    }
-    clipPlugin->ChangeStoreStatus(userId);
+    distributedManager_->ChangeStoreStatus(userId);
 }
 
 ClipPlugin::GlobalEvent PasteboardService::GetCurrentEvent() const
@@ -4544,15 +4119,7 @@ int32_t PasteboardService::DetachPasteboard()
 
 std::function<void(const OHOS::MiscServices::Event &)> PasteboardService::RemotePasteboardChange()
 {
-    return [this](const OHOS::MiscServices::Event &event) {
-        (void)event;
-        std::lock_guard<std::mutex> lock(observerMutex_);
-        for (auto &observers : observerRemoteChangedMap_) {
-            for (const auto &observer : *(observers.second)) {
-                observer->OnPasteboardChanged();
-            }
-        }
-    };
+    return distributedManager_->RemotePasteboardChange();
 }
 
 int32_t PasteboardService::CallbackEnter(uint32_t code)
@@ -4584,42 +4151,12 @@ int32_t PasteboardService::CallbackExit(uint32_t code, int32_t result)
 
 std::vector<uint8_t> PasteboardService::EncodeMimeTypes(const std::vector<std::string> &mimeTypes)
 {
-    std::vector<uint8_t> result;
-    result.reserve(MAX_TRANSFER_SIZE);
-    for (const auto &mimeType : mimeTypes) {
-        auto len = mimeType.size();
-        if (len > UINT16_MAX) {
-            continue;
-        }
-        uint16_t strLen = static_cast<uint16_t>(len);
-        if (result.size() + strLen + 2 > MAX_TRANSFER_SIZE) {
-            break;
-        }
-        result.emplace_back(static_cast<uint8_t>(len & 0xFF));
-        result.emplace_back(static_cast<uint8_t>((len >> 8) & 0xFF));
-        const uint8_t *data = reinterpret_cast<const uint8_t *>(mimeType.data());
-        result.insert(result.end(), data, data + strLen);
-    }
-    result.shrink_to_fit();
-    return result;
+    return distributedManager_->EncodeMimeTypes(mimeTypes);
 }
 
 std::vector<std::string> PasteboardService::DecodeMimeTypes(const std::vector<uint8_t> &rawData)
 {
-    std::vector<std::string> mimeTypes;
-    const uint8_t *data = rawData.data();
-    size_t size = rawData.size();
-    size_t index = 0;
-    while (index + 2 <= size) {
-        uint16_t len = static_cast<uint16_t>(data[index]) | (static_cast<uint16_t>(data[index + 1]) << 8);
-        index += 2;
-        if (index + len > size) {
-            break;
-        }
-        mimeTypes.emplace_back(reinterpret_cast<const char *>(data + index), len);
-        index += len;
-    }
-    return mimeTypes;
+    return distributedManager_->DecodeMimeTypes(rawData);
 }
 } // namespace MiscServices
 } // namespace OHOS

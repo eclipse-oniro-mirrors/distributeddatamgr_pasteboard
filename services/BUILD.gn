@@ -89,6 +89,7 @@ ohos_shared_library("pasteboard_service") {
     "core/src/pasteboard_common_event_subscriber.cpp",
     "core/src/pasteboard_delay_manager.cpp",
     "core/src/pasteboard_dfx_manager.cpp",
+    "core/src/pasteboard_distributed_manager.cpp",
     "core/src/pasteboard_dialog.cpp",
     "core/src/pasteboard_disposable_manager.cpp",
     "core/src/pasteboard_fuse_manager.cpp",
