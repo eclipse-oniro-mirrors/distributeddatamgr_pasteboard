@@ -56,8 +56,6 @@ namespace MiscServices {
 
 class PasteboardFuseManager;
 class PasteboardObserverManager;
-class PasteboardUriPermissionManager;
-class PasteboardUserContextManager;
 struct FuseNode;
 
 constexpr int32_t RESULT_OK = 0;
@@ -204,8 +202,6 @@ public:
 private:
     friend class PasteboardDfxManager;
     friend class PasteboardObserverManager;
-    friend class PasteboardUriPermissionManager;
-    friend class PasteboardUserContextManager;
     std::atomic<bool> isCritical_ = false;
     std::mutex saMutex_;
     using Event = ClipPlugin::GlobalEvent;
@@ -537,8 +533,6 @@ private:
     std::unique_ptr<PasteboardFuseManager> fuse_;
     std::unique_ptr<PasteboardDfxManager> dfxManager_;
     std::unique_ptr<PasteboardObserverManager> observerManager_;
-    std::unique_ptr<PasteboardUriPermissionManager> uriPermissionManager_;
-    std::unique_ptr<PasteboardUserContextManager> userContextManager_;
     ConcurrentMap<int32_t, uint64_t> copyTime_;
     std::set<uint32_t> readBundles_;
     std::shared_ptr<PasteBoardCommonEventSubscriber> commonEventSubscriber_ = nullptr;

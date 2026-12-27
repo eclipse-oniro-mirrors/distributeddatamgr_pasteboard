@@ -15,8 +15,6 @@
 #include "pasteboard_service.h"
 
 #include "pasteboard_observer_manager.h"
-#include "pasteboard_uri_permission_manager.h"
-#include "pasteboard_user_context_manager.h"
 
 #include "input_event_callback.h"
 #include "pasteboard_account_state_subscriber.h"
@@ -95,6 +93,7 @@ using namespace UeReporter;
 namespace {
 constexpr int32_t COMMON_USERID = 0;
 constexpr int32_t INIT_INTERVAL = 10000L;
+constexpr int32_t MAX_REMOTE_FILE_MANAGER_URI_COUNT = 256;
 constexpr uint32_t MAX_IPC_THREAD_NUM = 32;
 constexpr const char *PASTEBOARD_SERVICE_SA_NAME = "pasteboard_service";
 constexpr const char *PASTEBOARD_SERVICE_NAME = "PasteboardService";
@@ -112,6 +111,8 @@ constexpr const char *NETWORK_DEV_NUM = "NETWORK_DEV_NUM";
 constexpr const char *COVER_DELAY_DATA = "COVER_DELAY_DATA";
 constexpr const char *UE_COPY = "DISTRIBUTED_PASTEBOARD_COPY";
 constexpr const char *UE_PASTE = "DISTRIBUTED_PASTEBOARD_PASTE";
+constexpr const char *FILE_DOCS_URI_PREFIX = "file://docs/";
+constexpr const char *FILEMANAGER_KEY = "filemanager";
 constexpr int32_t INVALID_VERSION = -1;
 constexpr int32_t ADD_PERMISSION_CHECK_SDK_VERSION = 12;
 constexpr int32_t CONTROL_TYPE_ALLOW_SEND_RECEIVE = 1;
@@ -149,8 +150,6 @@ PasteboardService::PasteboardService(): SystemAbility(PASTEBOARD_SERVICE_ID, tru
     fuse_ = std::make_unique<PasteboardFuseManager>();
     dfxManager_ = std::make_unique<PasteboardDfxManager>(*this);
     observerManager_ = std::make_unique<PasteboardObserverManager>(*this);
-    uriPermissionManager_ = std::make_unique<PasteboardUriPermissionManager>(*this);
-    userContextManager_ = std::make_unique<PasteboardUserContextManager>(*this);
 }
 
 PasteboardService::~PasteboardService()
@@ -974,27 +973,74 @@ bool PasteboardService::IsDataAged(int32_t userId)
 
 AppInfo PasteboardService::GetAppInfo(uint32_t tokenId, int32_t userId) const
 {
-    return userContextManager_->GetAppInfo(tokenId, userId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetAppInfo: tokenId=%{public}u, userId=%{public}d", tokenId, userId);
+    AppInfo info;
+    info.tokenId = tokenId;
+    info.tokenType = AccessTokenKit::GetTokenTypeFlag(tokenId);
+    if (info.tokenType == ATokenTypeEnum::TOKEN_HAP) {
+        FillHapAppInfo(tokenId, info);
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+            "GetAppInfo complete: bundleName=%{public}s, userId=%{public}d, tokenType=%{public}d",
+            info.bundleName.c_str(), info.userId, info.tokenType);
+        return info;
+    }
+    info.userId = (userId > 0) ? userId : ResolveMainDisplayUserId();
+    if (info.tokenType == ATokenTypeEnum::TOKEN_NATIVE || info.tokenType == ATokenTypeEnum::TOKEN_SHELL) {
+        FillNativeAppInfo(tokenId, info);
+    }
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "GetAppInfo complete: bundleName=%{public}s, userId=%{public}d, tokenType=%{public}d",
+        info.bundleName.c_str(), info.userId, info.tokenType);
+    return info;
 }
 
 int32_t PasteboardService::GetAndCheckByUserAppInfo(AppInfo &outAppInfo, int32_t userId) const
 {
-    return userContextManager_->GetAndCheckByUserAppInfo(outAppInfo, userId);
+    outAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID(), userId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(outAppInfo.tokenType == ATokenTypeEnum::TOKEN_NATIVE,
+        static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "ByUser caller not TOKEN_NATIVE, userId=%{public}d", userId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(IsValidUserId(outAppInfo.userId),
+        static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "ByUser invalid userId=%{public}d", userId);
+    return ERR_OK;
 }
 
 void PasteboardService::FillHapAppInfo(uint32_t tokenId, AppInfo &info) const
 {
-    userContextManager_->FillHapAppInfo(tokenId, info);
+    HapTokenInfo hapInfo;
+    if (AccessTokenKit::GetHapTokenInfo(tokenId, hapInfo) != 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get hap token info fail.");
+        info.userId = -1;
+        return;
+    }
+    info.bundleName = hapInfo.bundleName;
+    info.appIndex = hapInfo.instIndex;
+    info.userId = hapInfo.userID;
 }
 
 void PasteboardService::FillNativeAppInfo(uint32_t tokenId, AppInfo &info) const
 {
-    userContextManager_->FillNativeAppInfo(tokenId, info);
+    NativeTokenInfo tokenInfo;
+    if (AccessTokenKit::GetNativeTokenInfo(tokenId, tokenInfo) != 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get native token info fail.");
+        return;
+    }
+    info.bundleName = tokenInfo.processName;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "GetAppInfo Native: bundleName=%{public}s, userId=%{public}d", info.bundleName.c_str(), info.userId);
 }
 
 std::string PasteboardService::GetAppBundleName(const AppInfo &appInfo)
 {
-    return PasteboardUserContextManager::GetAppBundleName(appInfo);
+    std::string bundleName;
+    if (appInfo.userId != ERROR_USERID) {
+        bundleName = appInfo.bundleName;
+    } else {
+        bundleName = "error";
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetAppInfo error");
+    }
+    return bundleName;
 }
 
 void PasteboardService::SetLocalPasteFlag(bool isCrossPaste, uint32_t tokenId, PasteData &pasteData)
@@ -1278,7 +1324,25 @@ void PasteboardService::AddPermissionRecord(uint32_t tokenId, bool isReadGrant, 
 int32_t PasteboardService::CheckAndGrantRemoteUri(PasteData &data, const AppInfo &appInfo,
     const std::string &pasteId, std::shared_ptr<BlockObject<int32_t>> pasteBlock)
 {
-    return uriPermissionManager_->CheckAndGrantRemoteUri(data, appInfo, pasteId, pasteBlock);
+    int64_t fileSize = data.GetFileSize();
+    bool isRemoteData = data.IsRemote();
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "pasteId=%{public}s, isRemote=%{public}s, fileSize=%{public}" PRId64,
+        pasteId.c_str(), isRemoteData ? "true" : "false", fileSize);
+    GetPasteDataDot(data, appInfo.bundleName, appInfo.userId);
+    std::map<uint32_t, std::vector<Uri>> grantUris = CheckUriPermission(
+        data, std::make_pair(appInfo.bundleName, appInfo.appIndex));
+    if (isRemoteData) {
+        data.SetPasteId(pasteId);
+        if (pasteBlock) {
+            if (!grantUris.empty()) {
+                pasteBlock->GetValue();
+                PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "wait P2PEstablish finish");
+            } else {
+                PasteComplete(data.deviceId_, pasteId);
+            }
+        }
+    }
+    return GrantUriPermission(grantUris, appInfo.tokenId, isRemoteData);
 }
 
 bool PasteboardService::RemoteDataTaskManager::IsRemoteDataPasting(const Event &event)
@@ -1818,45 +1882,178 @@ int32_t PasteboardService::GetRemoteDeviceName(std::string &deviceName, bool &is
 
 void PasteboardService::RemoveInvalidRemoteUri(std::vector<Uri> &grantUris)
 {
-    uriPermissionManager_->RemoveInvalidRemoteUri(grantUris);
+    auto newEnd = std::remove_if(grantUris.begin(), grantUris.end(),
+        [](const Uri& uri) {
+            std::string puri = uri.ToString();
+            return puri.find("networkid=") == std::string::npos;
+        });
+    grantUris.erase(newEnd, grantUris.end());
 }
 
 bool PasteboardService::IsFileManagerApp(const std::string &bundleName)
 {
-    return uriPermissionManager_->IsFileManagerApp(bundleName);
+    auto fullTokenId = IPCSkeleton::GetCallingFullTokenID();
+    return IsSystemAppByFullTokenID(fullTokenId) && bundleName.find(FILEMANAGER_KEY) != std::string::npos;
 }
 
 bool PasteboardService::StartWith(const std::string &str, const std::string &prefix)
 {
-    return uriPermissionManager_->StartWith(str, prefix);
+    if (prefix.size() > str.size()) {
+        return false;
+    }
+    return str.compare(0, prefix.size(), prefix) == 0;
 }
 
 int32_t PasteboardService::CheckRemoteFileDocsUriLimit(const std::vector<Uri> &grantUris, const std::string &bundleName)
 {
-    return uriPermissionManager_->CheckRemoteFileDocsUriLimit(grantUris, bundleName);
+    if (IsFileManagerApp(bundleName) || grantUris.size() <= MAX_REMOTE_FILE_MANAGER_URI_COUNT) {
+        return static_cast<int32_t>(PasteboardError::E_OK);
+    }
+    for (const auto &uri : grantUris) {
+        if (StartWith(uri.ToString(), FILE_DOCS_URI_PREFIX)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "remote uri count %{public}zu bundleName is %{public}s", grantUris.size(), bundleName.c_str());
+            return static_cast<int32_t>(PasteboardError::REMOTE_DATA_SIZE_EXCEEDED);
+        }
+    }
+    return static_cast<int32_t>(PasteboardError::E_OK);
 }
 
 int32_t PasteboardService::GrantPermission(const std::vector<Uri> &grantUris, uint32_t permFlag, bool isRemoteData,
     uint32_t targetTokenId)
 {
-    return uriPermissionManager_->GrantPermission(grantUris, permFlag, isRemoteData, targetTokenId);
+    size_t offset = 0;
+    size_t length = grantUris.size();
+    size_t count = PasteData::URI_BATCH_SIZE;
+    bool hasGranted = false;
+    int32_t permissionCode = 0;
+    int32_t ret = 0;
+    auto appInfo = GetAppInfo(targetTokenId);
+    int32_t userId = appInfo.userId;
+    auto [hasData, data] = clips_.Find(userId);
+    uint32_t srcTokenId = (hasData && data) ? data->GetTokenId() : 0;
+    if (isRemoteData && CheckRemoteFileDocsUriLimit(grantUris, appInfo.bundleName) !=
+        static_cast<int32_t>(PasteboardError::E_OK)) {
+        return ret;
+    }
+    while (length > offset) {
+        if (length - offset < PasteData::URI_BATCH_SIZE) {
+            count = length - offset;
+        }
+        auto sendValues = std::vector<Uri>(grantUris.begin() + offset, grantUris.begin() + offset + count);
+        if (isRemoteData) {
+            permissionCode = AAFwk::UriPermissionManagerClient::GetInstance().GrantUriPermissionPrivileged(
+                sendValues, permFlag, appInfo.bundleName, appInfo.appIndex);
+        } else {
+            std::vector<std::string> uriStrVec;
+            for (auto &uri : sendValues) {
+                uriStrVec.emplace_back(uri.ToString());
+            }
+            permissionCode = AAFwk::UriPermissionManagerClient::GetInstance().GrantUriPermission(
+                uriStrVec, permFlag, targetTokenId, srcTokenId);
+        }
+        hasGranted = hasGranted || (permissionCode == 0);
+        ret = permissionCode == 0 ? ret : permissionCode;
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "permissionCode is %{public}d", permissionCode);
+        offset += count;
+    }
+    if (hasGranted) {
+        std::lock_guard<std::mutex> lock(readBundleMutex_);
+        if (readBundles_.count(targetTokenId) == 0) {
+            readBundles_.insert(targetTokenId);
+        }
+    }
+    return ret;
 }
 
 int32_t PasteboardService::GrantUriPermission(std::map<uint32_t, std::vector<Uri>> &grantUris,
     uint32_t targetTokenId, bool isRemoteData)
 {
-    return uriPermissionManager_->GrantUriPermission(grantUris, targetTokenId, isRemoteData);
+    std::vector<Uri> readUris = grantUris[PasteDataRecord::READ_PERMISSION];
+    std::vector<Uri> writeUris = grantUris[PasteDataRecord::READ_WRITE_PERMISSION];
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGD(!readUris.empty() ||
+        !writeUris.empty(), static_cast<int32_t>(PasteboardError::E_OK),
+        PASTEBOARD_MODULE_SERVICE, "no uri");
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "readUris=%{public}zu, writeUris=%{public}zu, targetTokenId=%{public}u",
+        readUris.size(), writeUris.size(), targetTokenId);
+    pid_t callingUid = IPCSkeleton::GetCallingUid();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGD(callingUid != ANCO_SERVICE_BROKER_UID,
+        static_cast<int32_t>(PasteboardError::E_OK), PASTEBOARD_MODULE_SERVICE, "callingUid = ANCO_SERVICE_BROKER_UID");
+    int32_t ret = 0;
+    if (isRemoteData) {
+        RemoveInvalidRemoteUri(readUris);
+        RemoveInvalidRemoteUri(writeUris);
+    }
+    auto permFlag = PasteDataRecord::READ_PERMISSION;
+    ret = GrantPermission(readUris, permFlag, isRemoteData, targetTokenId);
+    if (!isRemoteData) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "NeedPersistance, permFlag is %{public}d", permFlag);
+        permFlag = PasteDataRecord::READ_WRITE_PERMISSION;
+    }
+    auto result = GrantPermission(writeUris, permFlag, isRemoteData, targetTokenId);
+    ret = result == 0 ? ret : result;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "leave, ret=%{public}d", ret);
+    return static_cast<int32_t>(PasteboardError::E_OK);
 }
 
 std::map<uint32_t, std::vector<Uri>> PasteboardService::CheckUriPermission(PasteData &data,
     const std::pair<std::string, int32_t> &targetBundleAndIndex)
 {
-    return uriPermissionManager_->CheckUriPermission(data, targetBundleAndIndex);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "enter");
+    std::vector<Uri> readUris;
+    std::vector<Uri> writeUris;
+    std::map<uint32_t, std::vector<Uri>> result;
+    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+    for (size_t i = 0; i < data.GetRecordCount(); i++) {
+        auto item = data.GetRecordAt(i);
+        if (item == nullptr || (!data.IsRemote() && targetBundleAndIndex == data.GetOriginAuthority())) {
+            PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "local dev & local app");
+            continue;
+        }
+        std::shared_ptr<OHOS::Uri> uri = nullptr;
+        if (!item->isConvertUriFromRemote && !item->GetConvertUri().empty()) {
+            PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "clear local disUri");
+            item->SetConvertUri("");
+        }
+        if (item->isConvertUriFromRemote && !item->GetConvertUri().empty()) {
+            PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "get remote disUri");
+            uri = std::make_shared<OHOS::Uri>(item->GetConvertUri());
+        } else if (!item->isConvertUriFromRemote && item->GetOriginUri() != nullptr) {
+            uri = item->GetOriginUri();
+        }
+        if (uri == nullptr) {
+            continue;
+        }
+        auto hasGrantUriPermission = item->HasGrantUriPermission();
+        const std::string &bundleName = data.GetOriginAuthority().first;
+        if (!IsBundleOwnUriPermission(bundleName, *uri) && !hasGrantUriPermission) {
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "uri:%{private}s, bundleName:%{public}s, appIndex:%{public}d,"
+                " has grant:%{public}d", uri->ToString().c_str(), bundleName.c_str(), data.GetOriginAuthority().second,
+                hasGrantUriPermission);
+            continue;
+        }
+        if (data.IsRemote()) {
+            readUris.emplace_back(*uri);
+            continue;
+        }
+        auto uriPermission = item->GetUriPermission();
+        if (uriPermission == PasteDataRecord::READ_PERMISSION) {
+            readUris.emplace_back(*uri);
+        } else if (uriPermission == PasteDataRecord::READ_WRITE_PERMISSION) {
+            writeUris.emplace_back(*uri);
+        }
+    }
+    result[PasteDataRecord::READ_PERMISSION] = readUris;
+    result[PasteDataRecord::READ_WRITE_PERMISSION] = writeUris;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "leave, readUris:%{public}zu, writeUris:%{public}zu",
+        readUris.size(), writeUris.size());
+    return result;
 }
 
 bool PasteboardService::IsBundleOwnUriPermission(const std::string &bundleName, Uri &uri)
 {
-    return uriPermissionManager_->IsBundleOwnUriPermission(bundleName, uri);
+    return (bundleName.compare(uri.GetAuthority()) == 0);
 }
 
 int32_t PasteboardService::HasPasteData(bool &funcResult)
@@ -2979,42 +3176,98 @@ void PasteboardService::FuseGetterDeathRecipient::OnRemoteDied(const wptr<IRemot
 
 int32_t PasteboardService::GetCurrentAccountId() const
 {
-    return userContextManager_->GetCurrentAccountId();
+    if (userContextResolver_ == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
+        return ERROR_USERID;
+    }
+    auto context = userContextResolver_->ResolveCallingUser();
+    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetCurrentAccountId: return userId=%{public}d, isValid=%{public}d",
+        userId, context.isValid);
+    return userId;
 }
 
 UserContext PasteboardService::ResolveEventUser(const EventFwk::CommonEventData &data) const
 {
-    return userContextManager_->ResolveEventUser(data);
+    if (userContextResolver_ == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
+        return {};
+    }
+    return userContextResolver_->ResolveEventUser(data);
 }
 
 UserContext PasteboardService::ResolveUserIdFromWant(const AAFwk::Want &want) const
 {
-    return userContextManager_->ResolveUserIdFromWant(want);
+    if (userContextResolver_ == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
+        return {};
+    }
+    return userContextResolver_->ResolveUserIdFromWant(want);
 }
 
 std::vector<UserContext> PasteboardService::ResolveForegroundUsers() const
 {
-    return userContextManager_->ResolveForegroundUsers();
+    if (userContextResolver_ == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
+        return {};
+    }
+    return userContextResolver_->ResolveForegroundUsers();
 }
 
 int32_t PasteboardService::ResolveMainDisplayUserId() const
 {
-    return userContextManager_->ResolveMainDisplayUserId();
+    if (userContextResolver_ == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
+        return ERROR_USERID;
+    }
+    auto context = userContextResolver_->ResolveMainDisplayUser();
+    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "ResolveMainDisplayUserId: return userId=%{public}d, isValid=%{public}d", userId, context.isValid);
+    return userId;
 }
 
 int32_t PasteboardService::ClearByEventUser(int32_t userId)
 {
-    return userContextManager_->ClearByEventUser(userId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "enter, clips_.Size=%{public}zu, userId=%{public}d",
+        clips_.Size(), userId);
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
+    }
+    AppInfo appInfo;
+    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
+    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
+    appInfo.userId = userId;
+    appInfo.tokenId = IPCSkeleton::GetSelfTokenID();
+    return ClearInner(appInfo);
 }
 
 void PasteboardService::ClearByResolvedUser(int32_t userId)
 {
-    userContextManager_->ClearByResolvedUser(userId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: userId=%{public}d", userId);
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clear resolved user failed, userId invalid");
+        return;
+    }
+    AppInfo appInfo;
+    appInfo.userId = userId;
+    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
+    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: calling ClearInner for userId=%{public}d",
+        userId);
+    ClearInner(appInfo);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser completed: userId=%{public}d", userId);
 }
 
 ScreenEvent PasteboardService::GetScreenStatus(int32_t userId)
 {
-    return userContextManager_->GetScreenStatus(userId);
+    auto [found, status] = screenStatusMap_.Find(userId);
+    if (found) {
+        return status;
+    }
+    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "screen status not found for userId=%{public}d", userId);
+    return ScreenEvent::Default;
 }
 
 bool PasteboardService::IsCopyable(uint32_t tokenId) const
@@ -3033,12 +3286,27 @@ bool PasteboardService::IsCopyable(uint32_t tokenId) const
 
 void PasteboardService::SetInputMethodPid(int32_t userId, pid_t callPid)
 {
-    userContextManager_->SetInputMethodPid(userId, callPid);
+    auto imc = InputMethodController::GetInstance();
+    if (imc == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
+        return;
+    }
+    auto isImePid = imc->IsCurrentImeByPid(callPid, userId);
+    if (isImePid) {
+        imeMap_.InsertOrAssign(userId, callPid);
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "set inputMethod userId = %{public}d, pid = %{public}d",
+            userId, callPid);
+    }
 }
 
 void PasteboardService::ClearInputMethodPidByPid(int32_t userId, pid_t callPid)
 {
-    userContextManager_->ClearInputMethodPidByPid(userId, callPid);
+    auto [hasPid, pid] = imeMap_.Find(userId);
+    if (hasPid && callPid == pid) {
+        imeMap_.Erase(userId);
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "clear inputMethod userId = %{public}d, pid = %{public}d",
+            userId, callPid);
+    }
 }
 
 int32_t PasteboardService::SubscribeObserver(PasteboardObserverType type,
@@ -3265,12 +3533,42 @@ bool PasteboardService::IsCallerUidValid()
 
 void PasteboardService::ThawInputMethod(pid_t imePid)
 {
-    userContextManager_->ThawInputMethod(imePid);
+    auto type = ResourceSchedule::ResType::RES_TYPE_SA_CONTROL_APP_EVENT;
+    auto statusStart = ResourceSchedule::ResType::SaControlAppStatus::SA_START_APP;
+    auto statusStop = ResourceSchedule::ResType::SaControlAppStatus::SA_STOP_APP;
+
+    std::unordered_map<std::string, std::string> payload = {
+        { "saId", std::to_string(PASTEBOARD_SERVICE_ID) },
+        { "saName", PASTEBOARD_SERVICE_SA_NAME },
+        { "extensionType", std::to_string(static_cast<int32_t>(AppExecFwk::ExtensionAbilityType::INPUTMETHOD)) },
+        { "pid", std::to_string(imePid) } };
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "report RSS need thaw:pid = %{public}d", imePid);
+    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStart, payload);
+    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStop, payload); // will stop after 6s
 }
 
 bool PasteboardService::IsNeedThaw(PasteboardEventStatus status)
 {
-    return userContextManager_->IsNeedThaw(status);
+    if (status == PasteboardEventStatus::PASTEBOARD_READ) {
+        return false;
+    }
+    int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return false;
+    }
+    auto imc = InputMethodController::GetInstance();
+    if (imc == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
+        return false;
+    }
+    std::shared_ptr<Property> property;
+    int32_t ret = imc->GetDefaultInputMethod(property, userId);
+    if (ret != ErrorCode::NO_ERROR || property == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "default input method is nullptr!");
+        return false;
+    }
+    return true;
 }
 
 void PasteboardService::NotifyObservers(std::string bundleName, int32_t userId, PasteboardEventStatus status)
@@ -3315,7 +3613,36 @@ std::string PasteboardService::DumpData()
 
 bool PasteboardService::IsFocusedApp(uint32_t tokenId)
 {
-    return userContextManager_->IsFocusedApp(tokenId);
+    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
+        return true;
+    }
+    int32_t userId = GetAppInfo(tokenId).userId;
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return false;
+    }
+    FocusChangeInfo info;
+#ifdef SCENE_BOARD_ENABLE
+    WindowManagerLite::GetInstance(userId).GetFocusWindowInfo(info);
+#else
+    WindowManager::GetInstance(userId).GetFocusWindowInfo(info);
+#endif
+    auto callPid = IPCSkeleton::GetCallingPid();
+    if (callPid == info.pid_) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "pid is same, it is focused app");
+        return true;
+    }
+    uint64_t displayId = 0;
+    auto dispRet = AccountSA::OsAccountManager::GetForegroundOsAccountDisplayId(userId, displayId);
+    if (dispRet != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get foreground display id failed, ret=%{public}d", dispRet);
+        return false;
+    }
+    bool isFocused = false;
+    int32_t ret = PasteboardAbilityManager::CheckUIExtensionIsFocused(tokenId, displayId, isFocused);
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "check result:%{public}d, isFocused:%{public}d", ret, isFocused);
+    return ret == NO_ERROR && isFocused;
 }
 
 void PasteboardService::InitPlugin(std::shared_ptr<ClipPlugin> clipPlugin)
@@ -3335,18 +3662,53 @@ void PasteboardService::InitPlugin(std::shared_ptr<ClipPlugin> clipPlugin)
 
 void PasteboardService::OnAccountSwitching(int32_t osAccountId)
 {
-    userContextManager_->OnAccountSwitching(osAccountId);
+    std::shared_ptr<ClipPlugin> plugin;
+    {
+        std::lock_guard<decltype(mutex)> lockGuard(mutex);
+        plugin = clipPlugin_;
+    }
+    if (plugin) {
+        plugin->UnregisterListeners(osAccountId);
+    }
 }
 
 void PasteboardService::OnAccountSwitched(int32_t osAccountId)
 {
-    userContextManager_->OnAccountSwitched(osAccountId);
+    std::shared_ptr<ClipPlugin> plugin;
+    {
+        std::lock_guard<decltype(mutex)> lockGuard(mutex);
+        plugin = clipPlugin_;
+    }
+    if (plugin) {
+        plugin->RegisterListeners(osAccountId);
+    }
 }
 
 #ifdef PB_COCKPIT_PLATFORM_ENABLE
 void PasteboardService::HandleSubProfileEvent(int32_t type, int32_t osAccountId)
 {
-    userContextManager_->HandleSubProfileEvent(type, osAccountId);
+    if (!IsCallerOnMainDisplay(osAccountId)) {
+        return;   // 非主屏 userId：服务端判断，不触发插件监听注销/重注册
+    }
+    switch (static_cast<AccountSA::OsAccountSubProfileEventType>(type)) {
+        case AccountSA::OsAccountSubProfileEventType::SWITCHING:
+            OnAccountSwitching(osAccountId);
+            break;
+        case AccountSA::OsAccountSubProfileEventType::SWITCHED:
+            OnAccountSwitched(osAccountId);
+            break;
+        case AccountSA::OsAccountSubProfileEventType::CREATED:
+        case AccountSA::OsAccountSubProfileEventType::DELETED:
+        default:
+            break;
+    }
+    int32_t result = Clear(osAccountId);
+    if (result != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Clear failed, osAccountId=%{public}d, result=%{public}d",
+            osAccountId, result);
+    } else {
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Clear successful, osAccountId=%{public}d", osAccountId);
+    }
 }
 #endif
 
@@ -3459,7 +3821,38 @@ void PasteboardService::UnRegisterPreSyncMonitor()
 
 FocusedAppInfo PasteboardService::GetFocusedAppInfo() const
 {
-    return userContextManager_->GetFocusedAppInfo();
+    FocusedAppInfo appInfo = { 0 };
+    int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return appInfo;
+    }
+    FocusChangeInfo info;
+    std::vector<sptr<WindowVisibilityInfo>> windowVisibilityInfos;
+    WMError result = WMError::WM_OK;
+#ifdef SCENE_BOARD_ENABLE
+    WindowManagerLite::GetInstance(userId).GetFocusWindowInfo(info);
+    result = WindowManagerLite::GetInstance(userId).GetVisibilityWindowInfo(windowVisibilityInfos);
+#else
+    WindowManager::GetInstance(userId).GetFocusWindowInfo(info);
+    result = WindowManager::GetInstance(userId).GetVisibilityWindowInfo(windowVisibilityInfos);
+#endif
+    if (result == WMError::WM_OK) {
+        for (const auto& windowInfo : windowVisibilityInfos) {
+            if (windowInfo == nullptr) {
+                continue;
+            }
+            if (windowInfo->windowId_ == static_cast<uint32_t>(info.windowId_)) {
+                appInfo.left = windowInfo->rect_.posX_;
+                appInfo.top = windowInfo->rect_.posY_;
+                appInfo.width = windowInfo->rect_.width_;
+                appInfo.height = windowInfo->rect_.height_;
+                break;
+            }
+        }
+    }
+    appInfo.abilityToken = info.abilityToken_;
+    return appInfo;
 }
 
 void PasteboardService::SetPasteDataDot(PasteData &pasteData, const int32_t &userId)
@@ -4191,7 +4584,63 @@ int32_t PasteboardService::SyncDelayedData()
 
 void PasteboardService::GenerateDistributedUri(PasteData &data)
 {
-    uriPermissionManager_->GenerateDistributedUri(data);
+    std::vector<std::string> uris;
+    std::vector<size_t> indexes;
+    auto userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(userId != ERROR_USERID, PASTEBOARD_MODULE_SERVICE, "invalid userId");
+    std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+    for (size_t i = 0; i < data.GetRecordCount(); i++) {
+        auto item = data.GetRecordAt(i);
+        if (item == nullptr) {
+            continue;
+        }
+        item->SetConvertUri("");
+        const auto &uri = item->GetOriginUri();
+        if (uri == nullptr) {
+            continue;
+        }
+        auto hasGrantUriPermission = item->HasGrantUriPermission();
+        const std::string &bundleName = data.GetOriginAuthority().first;
+        if (!IsBundleOwnUriPermission(bundleName, *uri) && !hasGrantUriPermission) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "uri:%{private}s, bundleName:%{public}s, appIndex:%{public}d,"
+                " has grant:%{public}d", uri->ToString().c_str(), bundleName.c_str(), data.GetOriginAuthority().second,
+                hasGrantUriPermission);
+            continue;
+        }
+        uris.emplace_back(uri->ToString());
+        indexes.emplace_back(i);
+    }
+    size_t fileSize = 0;
+    std::unordered_map<std::string, HmdfsUriInfo> dfsUris;
+    if (!uris.empty()) {
+        int ret = Storage::DistributedFile::FileMountManager::GetDfsUrisDirFromLocal(uris, userId, dfsUris);
+        if (ret != 0 || dfsUris.empty()) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "Get remoteUri failed, ret:%{public}d, userId:%{public}d, uri size:%{public}zu.",
+                ret, userId, uris.size());
+        }
+        for (size_t i = 0; i < indexes.size(); i++) {
+            auto item = data.GetRecordAt(indexes[i]);
+            if (item == nullptr) {
+                continue;
+            }
+            if (item->GetOriginUri() == nullptr) {
+                if (!item->GetConvertUri().empty()) {
+                    item->SetConvertUri(" ");
+                }
+                continue;
+            }
+            auto it = dfsUris.find(item->GetOriginUri()->ToString());
+            if (it != dfsUris.end()) {
+                item->SetConvertUri(it->second.uriStr);
+                fileSize += it->second.fileSize;
+            } else {
+                item->SetConvertUri(" ");
+            }
+        }
+    }
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "file size: %{public}zu", fileSize);
+    data.SetFileSize(static_cast<int64_t>(fileSize));
 }
 
 std::shared_ptr<ClipPlugin> PasteboardService::GetClipPlugin()
@@ -4220,7 +4669,17 @@ std::shared_ptr<ClipPlugin> PasteboardService::GetClipPlugin()
 
 bool PasteboardService::IsCallerOnMainDisplay(int32_t userId)
 {
-    return userContextManager_->IsCallerOnMainDisplay(userId);
+#ifndef PB_COCKPIT_PLATFORM_ENABLE
+    return true;
+#else
+    uint64_t displayId = MAIN_DISPLAY_ID;
+    auto ret = AccountSA::OsAccountManager::GetForegroundOsAccountDisplayId(userId, displayId);
+    if (ret != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get foreground display id failed, ret=%{public}d", ret);
+        return false;
+    }
+    return displayId == MAIN_DISPLAY_ID;
+#endif
 }
 
 void PasteboardService::CleanDistributedData(int32_t user)
@@ -4308,12 +4767,53 @@ void PasteboardService::OnConfigChangeInner(bool isOn)
 
 std::string PasteboardService::GetAppLabel(uint32_t tokenId)
 {
-    return userContextManager_->GetAppLabel(tokenId);
+    auto iBundleMgr = GetAppBundleManager();
+    if (iBundleMgr == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to cast bundle mgr service.");
+        return PasteboardDialog::DEFAULT_LABEL;
+    }
+    AppInfo info = GetAppInfo(tokenId);
+    AppExecFwk::ApplicationInfo appInfo;
+    auto result = iBundleMgr->GetApplicationInfo(info.bundleName, 0, info.userId, appInfo);
+    if (!result) {
+        return PasteboardDialog::DEFAULT_LABEL;
+    }
+    auto &resource = appInfo.labelResource;
+    auto label = iBundleMgr->GetStringById(resource.bundleName, resource.moduleName, resource.id, info.userId);
+    return label.empty() ? PasteboardDialog::DEFAULT_LABEL : label;
 }
 
 bool PasteboardService::IsDefaultIME(const AppInfo &appInfo)
 {
-    return PasteboardUserContextManager::IsDefaultIME(appInfo);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "[TOAST_DBG] IsDefaultIME begin, tokenType=%{public}d, bundleName=%{public}s, userId=%{public}d",
+        appInfo.tokenType, appInfo.bundleName.c_str(), appInfo.userId);
+    if (appInfo.tokenType != ATokenTypeEnum::TOKEN_HAP) {
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+            "[TOAST_DBG] IsDefaultIME: not HAP, return true (skip toast)");
+        return true;
+    }
+    auto imc = InputMethodController::GetInstance();
+    if (imc == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "[TOAST_DBG] IsDefaultIME: InputMethodController is nullptr, return false");
+        return false;
+    }
+    std::shared_ptr<Property> property;
+    int32_t ret = imc->GetDefaultInputMethod(property, appInfo.userId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "[TOAST_DBG] IsDefaultIME: GetDefaultInputMethod ret=%{public}d, property=%{public}d",
+        ret, property != nullptr);
+    if (ret != ErrorCode::NO_ERROR || property == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "[TOAST_DBG] IsDefaultIME: default input method is null, return false");
+        return false;
+    }
+    bool isIME = property->name == appInfo.bundleName;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+        "[TOAST_DBG] IsDefaultIME: imeName=%{public}s, bundleName=%{public}s, isIME=%{public}d",
+        property->name.c_str(), appInfo.bundleName.c_str(), isIME);
+    return isIME;
 }
 
 void PasteboardService::ShowHintToast(const AppInfo &appInfo, PasteData &pasteData)
@@ -4385,7 +4885,17 @@ bool PasteboardService::CheckAndRecordHint(uint32_t tokenId, int32_t userId)
 
 sptr<AppExecFwk::IBundleMgr> PasteboardService::GetAppBundleManager()
 {
-    return userContextManager_->GetAppBundleManager();
+    auto systemAbilityManager = OHOS::SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (systemAbilityManager == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to get SystemAbilityManager.");
+        return nullptr;
+    }
+    auto remoteObject = systemAbilityManager->GetSystemAbility(BUNDLE_MGR_SERVICE_SYS_ABILITY_ID);
+    if (remoteObject == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, " Failed to get bundle mgr service.");
+        return nullptr;
+    }
+    return OHOS::iface_cast<AppExecFwk::IBundleMgr>(remoteObject);
 }
 
 void PasteboardService::ChangeStoreStatus(int32_t userId)
@@ -4416,43 +4926,168 @@ void PasteboardService::SetCurrentEvent(ClipPlugin::GlobalEvent event)
 
 void PasteboardService::ClearUriOnUninstall(int32_t userId, int32_t tokenId)
 {
-    uriPermissionManager_->ClearUriOnUninstall(userId, tokenId);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(tokenId >= 0, PASTEBOARD_MODULE_SERVICE, "tokenId is invalid");
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(userId != ERROR_USERID, PASTEBOARD_MODULE_SERVICE, "userId is invalid");
+    clips_.ComputeIfPresent(userId, [this, tokenId, userId](auto, auto &pasteData) {
+        if (pasteData == nullptr) {
+            return true;
+        }
+        if (pasteData->GetTokenId() != static_cast<uint32_t>(tokenId)) {
+            return true;
+        }
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "clear uri, tokenId=%{public}d, userId=%{public}d",
+            tokenId, userId);
+        ClearUriOnUninstall(pasteData);
+        delayGetters_.ComputeIfPresent(userId, [](auto, auto &delayGetter) {
+            if (delayGetter.first != nullptr && delayGetter.second != nullptr) {
+                delayGetter.first->AsObject()->RemoveDeathRecipient(delayGetter.second);
+            }
+            return false;
+        });
+        entryGetters_.ComputeIfPresent(userId, [](auto, auto &entryGetter) {
+            if (entryGetter.first != nullptr && entryGetter.second != nullptr) {
+                entryGetter.first->AsObject()->RemoveDeathRecipient(entryGetter.second);
+            }
+            return false;
+        });
+        return true;
+    });
 }
 
 void PasteboardService::ClearUriOnUninstall(std::shared_ptr<PasteData> pasteData)
 {
-    uriPermissionManager_->ClearUriOnUninstall(pasteData);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(pasteData != nullptr, PASTEBOARD_MODULE_SERVICE, "pasteData is null");
+    std::thread thread([pasteData, this]() {
+        {
+            std::unique_lock<std::shared_mutex> threadWriteLock(pasteDataMutex_);
+            if (!pasteData->HasMimeType(MIMETYPE_TEXT_URI)) {
+                return;
+            }
+
+            auto emptyUri = std::make_shared<OHOS::Uri>("");
+            size_t recordCount = pasteData->GetRecordCount();
+            for (size_t i = 0; i < recordCount; i++) {
+                auto item = pasteData->GetRecordAt(i);
+                if (item == nullptr || item->GetOriginUri() == nullptr) {
+                    continue;
+                }
+                item->SetUri(emptyUri);
+            }
+        }
+
+        if (!IsCallerOnMainDisplay(pasteData->userId_)) {
+            return;
+        }
+        std::lock_guard<decltype(mutex)> lockGuard(mutex);
+        PASTEBOARD_CHECK_AND_RETURN_LOGE(clipPlugin_ != nullptr, PASTEBOARD_MODULE_SERVICE, "clipPlugin is null");
+        clipPlugin_->Clear(pasteData->userId_);
+    });
+    PasteBoardCommonUtils::SetThreadTaskName(thread, "ClearUriUninsta");
+    thread.detach();
 }
 
 bool PasteboardService::SubscribeKeyboardEvent()
 {
-    return userContextManager_->SubscribeKeyboardEvent();
+    std::lock_guard<std::mutex> lock(eventMutex_);
+    if (inputEventCallback_ != nullptr) {
+        return true;
+    }
+    inputEventCallback_ = std::make_shared<InputEventCallback>();
+    int32_t monitorId = MMI::InputManager::GetInstance()->AddMonitor(
+        std::static_pointer_cast<MMI::IInputEventConsumer>(inputEventCallback_), MMI::HANDLE_EVENT_TYPE_KEY);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "add monitor ret is: %{public}d", monitorId);
+    return monitorId >= 0;
 }
 
 void PasteboardService::PasteboardEventSubscriber()
 {
-    userContextManager_->PasteboardEventSubscriber();
+    EventCenter::GetInstance().Subscribe(PasteboardEvent::DISCONNECT, [this](const OHOS::MiscServices::Event &event) {
+        auto &evt = static_cast<const PasteboardEvent &>(event);
+        auto networkId = evt.GetNetworkId();
+        if (networkId.empty()) {
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "networkId is empty.");
+            return;
+        }
+        p2pLinkManager_.RemoveLink(networkId);
+        std::lock_guard<std::mutex> tmpMutex(pasteSessionsMutex_);
+        pasteSessions_.Erase(networkId);
+    });
 }
 
 void PasteboardService::CommonEventSubscriber()
 {
-    userContextManager_->CommonEventSubscriber();
+    if (commonEventSubscriber_ != nullptr) {
+        return;
+    }
+    EventFwk::MatchingSkills matchingSkills;
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_USER_SWITCHED);
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_USER_STOPPING);
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_LOCKED);
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_UNLOCKED);
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_PACKAGE_REMOVED);
+    matchingSkills.AddEvent(EventFwk::CommonEventSupport::COMMON_EVENT_WIFI_POWER_STATE);
+    EventFwk::CommonEventSubscribeInfo subscribeInfo(matchingSkills);
+    commonEventSubscriber_ = std::make_shared<PasteBoardCommonEventSubscriber>(subscribeInfo, this);
+    EventFwk::CommonEventManager::SubscribeCommonEvent(commonEventSubscriber_);
 }
 
 void PasteboardService::AccountStateSubscriber()
 {
-    userContextManager_->AccountStateSubscriber();
+    if (accountStateSubscriber_ != nullptr) {
+        return;
+    }
+    std::set<AccountSA::OsAccountState> states = { AccountSA::OsAccountState::STOPPING,
+        AccountSA::OsAccountState::CREATED, AccountSA::OsAccountState::SWITCHING,
+        AccountSA::OsAccountState::SWITCHED, AccountSA::OsAccountState::UNLOCKED,
+        AccountSA::OsAccountState::STOPPED, AccountSA::OsAccountState::REMOVED };
+    AccountSA::OsAccountSubscribeInfo subscribeInfo(states, true);
+    accountStateSubscriber_ = std::make_shared<PasteBoardAccountStateSubscriber>(subscribeInfo, this);
+    AccountSA::OsAccountManager::SubscribeOsAccount(accountStateSubscriber_);
 }
 
 #ifdef PB_COCKPIT_PLATFORM_ENABLE
 void PasteboardService::SubProfileSubscriber()
 {
-    userContextManager_->SubProfileSubscriber();
+    if (subProfileSubscriber_ != nullptr) {
+        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "subProfileSubscriber_ already exists, skip subscribe");
+        return;
+    }
+
+    std::set<AccountSA::OsAccountSubProfileEventType> types = {
+        AccountSA::OsAccountSubProfileEventType::CREATED,
+        AccountSA::OsAccountSubProfileEventType::DELETED,
+        AccountSA::OsAccountSubProfileEventType::SWITCHING,
+        AccountSA::OsAccountSubProfileEventType::SWITCHED
+    };
+
+    subProfileSubscriber_ = std::make_shared<PasteboardSubProfileSubscriber>(this);
+    ErrCode err = AccountSA::OsAccountSubProfileClient::GetInstance().SubscribeOsAccountSubProfileEvents(
+        types, subProfileSubscriber_);
+    if (err != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SubscribeOsAccountSubProfileEvents failed, err=%{public}d", err);
+        subProfileSubscriber_ = nullptr;
+        return;
+    }
+
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SubProfileSubscriber initialized successfully");
 }
 
 void PasteboardService::SubProfileUnsubscriber()
 {
-    userContextManager_->SubProfileUnsubscriber();
+    if (subProfileSubscriber_ == nullptr) {
+        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "subProfileSubscriber_ is nullptr, skip unsubscribe");
+        return;
+    }
+    
+    ErrCode err = AccountSA::OsAccountSubProfileClient::GetInstance().UnsubscribeOsAccountSubProfileEvents(
+        subProfileSubscriber_);
+    if (err != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "UnsubscribeOsAccountSubProfileEvents failed, err=%{public}d", err);
+    }
+    
+    subProfileSubscriber_ = nullptr;
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "Unsubscribed sub profile events");
 }
 #endif // PB_COCKPIT_PLATFORM_ENABLE
 
