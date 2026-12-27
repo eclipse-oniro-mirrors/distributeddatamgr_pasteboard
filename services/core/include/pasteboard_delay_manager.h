@@ -16,8 +16,11 @@
 #ifndef PASTEBOARD_DELAY_MANAGER_H
 #define PASTEBOARD_DELAY_MANAGER_H
 
+#include <atomic>
+
 #include "ipasteboard_entry_getter.h"
 #include "paste_data.h"
+#include "pasteboard_getter_response_stub.h"
 
 namespace OHOS {
 namespace MiscServices {
@@ -36,10 +39,13 @@ public:
     static std::vector<DelayEntryInfo> GetPrimaryDelayEntryInfo(const PasteData &data);
     static void GetLocalEntryValue(const std::vector<DelayEntryInfo> &delayEntryInfos,
         sptr<IPasteboardEntryGetter> entryGetter, PasteData &data);
+    static int64_t GetTotalWaitBudget();
+    static void SetTotalWaitBudget(int64_t budgetMs);
 
 private:
     static uint8_t GetEntryPriority(const std::string &utdId);
     static void SortEntryInfo(std::vector<DelayEntryInfo> &entryInfos);
+    static inline std::atomic<int64_t> totalWaitBudgetMs_ = GETTER_RESPONSE_TIMEOUT_MS;
 };
 } // namespace MiscServices
 } // namespace OHOS

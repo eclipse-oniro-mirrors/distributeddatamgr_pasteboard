@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2024 Huawei Device Co., Ltd.
+* Copyright (c) 2024-2026 Huawei Device Co., Ltd.
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
 * You may obtain a copy of the License at
@@ -16,6 +16,8 @@
 #include "pasteboard_delay_getter_proxy.h"
 
 #include "message_parcel_warp.h"
+#include "pasteboard_error.h"
+#include "pasteboard_getter_response_stub.h"
 #include "pasteboard_hilog.h"
 
 namespace OHOS {
@@ -25,11 +27,18 @@ PasteboardDelayGetterProxy::PasteboardDelayGetterProxy(const sptr<IRemoteObject>
 {
 }
 
+void PasteboardDelayGetterProxy::SetExpectedTokenId(uint32_t tokenId)
+{
+    expectedTokenId_ = tokenId;
+}
+
 void PasteboardDelayGetterProxy::GetPasteData(const std::string &type, PasteData &data)
 {
+    if (Remote() == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "remote is null");
+        return;
+    }
     MessageParcel request;
-    MessageParcel reply;
-    MessageOption option;
     if (!request.WriteInterfaceToken(GetDescriptor())) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "write descriptor failed");
         return;
@@ -38,24 +47,40 @@ void PasteboardDelayGetterProxy::GetPasteData(const std::string &type, PasteData
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "write type failed");
         return;
     }
-    int result = Remote()->SendRequest(TransId::TRANS_GET_PASTE_DATA, request, reply, option);
+    auto responseStub = PasteboardGetterResponseStub::GetInstance();
+    uint64_t sessionId = responseStub->CreateSession(Remote(), expectedTokenId_);
+    if (!request.WriteUint64(sessionId) || !request.WriteRemoteObject(responseStub->AsObject())) {
+        responseStub->RemoveSession(sessionId);
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "write response info failed, type:%{public}s", type.c_str());
+        return;
+    }
+    MessageParcel reply;
+    MessageOption option = { MessageOption::TF_ASYNC };
+    int result = Remote()->SendRequest(TransId::TRANS_GET_PASTE_DATA_ASYNC, request, reply, option);
     if (result != ERR_OK) {
+        responseStub->RemoveSession(sessionId);
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "send request fail, error:%{public}d", result);
         return;
     }
-    int64_t rawDataSize = reply.ReadInt64();
-    MessageParcelWarp messageReply;
-    if (rawDataSize <= 0 || rawDataSize > messageReply.GetRawDataSize()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "invalid raw data size");
+    std::shared_ptr<GetterResponse> response;
+    auto waitStatus = responseStub->WaitForResponse(sessionId, 0, response);
+    responseStub->RemoveSession(sessionId);
+    if (waitStatus != GetterWaitStatus::COMPLETED) {
+        PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "wait response failed, type:%{public}s", type.c_str());
         return;
     }
-    const uint8_t *rawData = reinterpret_cast<const uint8_t *>(messageReply.ReadRawData(reply, rawDataSize));
-    PASTEBOARD_CHECK_AND_RETURN_LOGE(rawData != nullptr,
-        PASTEBOARD_MODULE_CLIENT, "fail to get raw data, size=%{public}" PRId64, rawDataSize);
-    std::vector<uint8_t> pasteDataTlv(rawData, rawData + rawDataSize);
-    bool ret = data.Decode(pasteDataTlv);
-    PASTEBOARD_CHECK_AND_RETURN_LOGE(ret, PASTEBOARD_MODULE_CLIENT, "fail to decode paste data");
-    data.rawDataSize_ = rawDataSize;
+    if (response->result != static_cast<int32_t>(PasteboardError::E_OK)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get paste data failed, result:%{public}d", response->result);
+        return;
+    }
+    PasteData pasteData;
+    if (!pasteData.Decode(response->tlv)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "fail to decode paste data");
+        return;
+    }
+    pasteData.ClearRemoteTrustFlags();
+    data = pasteData;
+    data.rawDataSize_ = static_cast<int64_t>(response->tlv.size());
 }
 
 void PasteboardDelayGetterProxy::GetUnifiedData(const std::string &type, UDMF::UnifiedData &data) {}

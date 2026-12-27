@@ -380,6 +380,8 @@ private:
     void HandleDelayDataAndRecord(PasteData &pasteData,
         const sptr<IPasteboardDelayGetter> delayGetter,
         const sptr<IPasteboardEntryGetter> entryGetter, const AppInfo &appInfo);
+    void BindGetterIdentity(const sptr<IPasteboardDelayGetter> &delayGetter,
+        const sptr<IPasteboardEntryGetter> &entryGetter, uint32_t tokenId);
     void HandleVirtualFile(PasteData &pasteData, const sptr<IPasteboardFuseGetter> &fuseGetter,
         const AppInfo &appInfo, pid_t copierPid);
     std::vector<FuseNode> CollectFuseNodeTrees(const PasteData &pasteData,
@@ -548,8 +550,18 @@ private:
     ConcurrentMap<int32_t, std::shared_ptr<PasteData>> clips_;
     ConcurrentMap<int32_t, uint32_t> clipChangeCount_;
     ConcurrentMap<pid_t, std::vector<EntityObserverInfo>> entityObserverMap_;
-    ConcurrentMap<int32_t, std::pair<sptr<IPasteboardEntryGetter>, sptr<EntryGetterDeathRecipient>>> entryGetters_;
-    ConcurrentMap<int32_t, std::pair<sptr<IPasteboardDelayGetter>, sptr<DelayGetterDeathRecipient>>> delayGetters_;
+    struct EntryGetterInfo {
+        sptr<IPasteboardEntryGetter> getter;
+        sptr<EntryGetterDeathRecipient> deathRecipient;
+        uint32_t tokenId = 0;
+    };
+    struct DelayGetterInfo {
+        sptr<IPasteboardDelayGetter> getter;
+        sptr<DelayGetterDeathRecipient> deathRecipient;
+        uint32_t tokenId = 0;
+    };
+    ConcurrentMap<int32_t, EntryGetterInfo> entryGetters_;
+    ConcurrentMap<int32_t, DelayGetterInfo> delayGetters_;
     ConcurrentMap<int32_t, std::pair<sptr<IPasteboardFuseGetter>, sptr<FuseGetterDeathRecipient>>>
         fuseGetters_;
     std::unique_ptr<PasteboardFuseManager> fuse_;

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2024-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,10 @@ class IPasteboardEntryGetter : public IRemoteBroker {
 public:
     virtual ~IPasteboardEntryGetter() = default;
     virtual int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry &value) = 0;
+    virtual int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry &value, int64_t timeoutMs)
+    {
+        return GetRecordValueByType(recordId, value);
+    }
     DECLARE_INTERFACE_DESCRIPTOR(u"ohos.misc.services.pasteboard.IPasteboardEntryGetter");
 };
 } // namespace MiscServices

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Huawei Device Co., Ltd.
+ * Copyright (C) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -15,12 +15,14 @@
 
 #include "pasteboard_disposable_manager.h"
 
+#include <chrono>
 #include <thread>
 
 #include "ffrt/ffrt_utils.h"
 #include "ipc_skeleton.h"
 #include "parameters.h"
 #include "common/pasteboard_common_utils.h"
+#include "pasteboard_delay_manager.h"
 #include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_window_manager.h"
@@ -123,6 +125,8 @@ std::string DisposableManager::GetPlainText(PasteData &pasteData,
     auto iter = std::find(mimeTypes.begin(), mimeTypes.end(), MIMETYPE_TEXT_PLAIN);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(iter != mimeTypes.end(), allText, PASTEBOARD_MODULE_SERVICE, "no plain text");
 
+    auto budgetDeadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(DelayManager::GetTotalWaitBudget());
     for (auto record : pasteData.AllRecords()) {
         if (record == nullptr) {
             continue;
@@ -133,7 +137,14 @@ std::string DisposableManager::GetPlainText(PasteData &pasteData,
         }
         std::string utdId = entry->GetUtdId();
         if (pasteData.IsDelayRecord() && entryGetter != nullptr && !entry->HasContent(utdId)) {
-            int32_t ret = entryGetter->GetRecordValueByType(record->GetRecordId(), *entry);
+            auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(budgetDeadline
+                - std::chrono::steady_clock::now()).count();
+            if (remainingMs <= 0) {
+                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                    "wait budget exhausted, recordId=%{public}u", record->GetRecordId());
+                break;
+            }
+            int32_t ret = entryGetter->GetRecordValueByType(record->GetRecordId(), *entry, remainingMs);
             if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
                 PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get entry failed, recordId=%{public}u, type=%{public}s",
                     record->GetRecordId(), utdId.c_str());

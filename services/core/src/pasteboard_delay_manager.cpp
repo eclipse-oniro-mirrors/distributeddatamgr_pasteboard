@@ -15,8 +15,11 @@
 
 #include "pasteboard_delay_manager.h"
 
+#include <chrono>
+
 #include "message_parcel_warp.h"
 #include "pasteboard_error.h"
+#include "pasteboard_getter_response_stub.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_service.h"
 
@@ -96,22 +99,42 @@ std::vector<DelayEntryInfo> DelayManager::GetPrimaryDelayEntryInfo(const PasteDa
     return delayEntryInfos;
 }
 
+int64_t DelayManager::GetTotalWaitBudget()
+{
+    return totalWaitBudgetMs_.load();
+}
+
+void DelayManager::SetTotalWaitBudget(int64_t budgetMs)
+{
+    totalWaitBudgetMs_.store(budgetMs);
+}
+
 void DelayManager::GetLocalEntryValue(const std::vector<DelayEntryInfo> &delayEntryInfos,
     sptr<IPasteboardEntryGetter> entryGetter, PasteData &data)
 {
     PASTEBOARD_CHECK_AND_RETURN_LOGE(entryGetter != nullptr, PASTEBOARD_MODULE_SERVICE, "entryGetter is null");
+    auto budgetDeadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(GetTotalWaitBudget());
     for (const auto &entryInfo : delayEntryInfos) {
         auto entry = entryInfo.entry;
         if (entry == nullptr || !std::holds_alternative<std::monostate>(entry->GetValue())) {
             continue;
         }
 
+        auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(budgetDeadline
+            - std::chrono::steady_clock::now()).count();
+        if (remainingMs <= 0) {
+            PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE,
+                "wait budget exhausted, dataId=%{public}d, recordId=%{public}d", data.GetDataId(),
+                entryInfo.recordId);
+            break;
+        }
         PasteDataEntry tmpEntry = *entry;
         {
             std::shared_lock<std::shared_mutex> read(PasteboardService::pasteDataMutex_);
             tmpEntry.maxDataSize_ = MessageParcelWarp::GetRawDataSize() - data.rawDataSize_;
         }
-        int32_t result = entryGetter->GetRecordValueByType(entryInfo.recordId, tmpEntry);
+        int32_t result = entryGetter->GetRecordValueByType(entryInfo.recordId, tmpEntry, remainingMs);
         if (result != static_cast<int32_t>(PasteboardError::E_OK)) {
             PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
                 "get record value fail, dataId=%{public}d, recordId=%{public}d, utdId=%{public}s",

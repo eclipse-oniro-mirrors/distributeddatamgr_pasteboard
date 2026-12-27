@@ -46,6 +46,9 @@
 #include "pasteboard_dialog.h"
 #include "pasteboard_disposable_manager.h"
 #include "pasteboard_error.h"
+#include "pasteboard_delay_getter_proxy.h"
+#include "pasteboard_entry_getter_proxy.h"
+#include "pasteboard_getter_response_stub.h"
 #include "pasteboard_hilog.h"
 #include "paste_data_info.h"
 #include "pasteboard_event_dfx.h"
@@ -1936,8 +1939,8 @@ void PasteboardService::GetDelayPasteData(int32_t userId, PasteData &data)
     sptr<DelayGetterDeathRecipient> deathRecipient;
     bool hasGetter = delayGetters_.ComputeIfPresent(userId,
         [&delayGetter, &deathRecipient](auto, auto &value) {
-            delayGetter = value.first;
-            deathRecipient = value.second;
+            delayGetter = value.getter;
+            deathRecipient = value.deathRecipient;
             return false;
         });
     if (!hasGetter) {
@@ -1966,7 +1969,7 @@ void PasteboardService::GetDelayPasteData(int32_t userId, PasteData &data)
 int32_t PasteboardService::GetDelayPasteRecord(int32_t userId, PasteData &data)
 {
     auto [hasGetter, getter] = entryGetters_.Find(userId);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.first,
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.getter,
         static_cast<int32_t>(PasteboardError::NO_DELAY_GETTER), PASTEBOARD_MODULE_SERVICE,
         "entry getter not find, userId=%{public}d, dataId=%{public}u", userId, data.GetDataId());
 
@@ -1977,7 +1980,7 @@ int32_t PasteboardService::GetDelayPasteRecord(int32_t userId, PasteData &data)
     }
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(!delayEntryInfos.empty(), static_cast<int32_t>(PasteboardError::E_OK),
         PASTEBOARD_MODULE_SERVICE, "no delay entry");
-    DelayManager::GetLocalEntryValue(delayEntryInfos, getter.first, data);
+    DelayManager::GetLocalEntryValue(delayEntryInfos, getter.getter, data);
     {
         std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
         std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
@@ -2563,6 +2566,17 @@ void PasteboardService::SetPasteDataInfo(PasteData &pasteData, const AppInfo &ap
     }
 }
 
+void PasteboardService::BindGetterIdentity(const sptr<IPasteboardDelayGetter> &delayGetter,
+    const sptr<IPasteboardEntryGetter> &entryGetter, uint32_t tokenId)
+{
+    if (delayGetter != nullptr && delayGetter->AsObject() != nullptr && delayGetter->AsObject()->IsProxyObject()) {
+        static_cast<PasteboardDelayGetterProxy *>(delayGetter.GetRefPtr())->SetExpectedTokenId(tokenId);
+    }
+    if (entryGetter != nullptr && entryGetter->AsObject() != nullptr && entryGetter->AsObject()->IsProxyObject()) {
+        static_cast<PasteboardEntryGetterProxy *>(entryGetter.GetRefPtr())->SetExpectedTokenId(tokenId);
+    }
+}
+
 void PasteboardService::HandleDelayDataAndRecord(PasteData &pasteData,
     const sptr<IPasteboardDelayGetter> delayGetter,
     const sptr<IPasteboardEntryGetter> entryGetter, const AppInfo &appInfo)
@@ -2572,13 +2586,15 @@ void PasteboardService::HandleDelayDataAndRecord(PasteData &pasteData,
         sptr<DelayGetterDeathRecipient> deathRecipient = new (std::nothrow)
             DelayGetterDeathRecipient(userId, *this);
         delayGetter->AsObject()->AddDeathRecipient(deathRecipient);
-        delayGetters_.InsertOrAssign(userId, std::make_pair(delayGetter, deathRecipient));
+        delayGetters_.InsertOrAssign(userId,
+            DelayGetterInfo{ delayGetter, deathRecipient, appInfo.tokenId });
     }
     if (pasteData.IsDelayRecord() && entryGetter != nullptr) {
         sptr<EntryGetterDeathRecipient> deathRecipient = new (std::nothrow)
             EntryGetterDeathRecipient(userId, *this);
         entryGetter->AsObject()->AddDeathRecipient(deathRecipient);
-        entryGetters_.InsertOrAssign(userId, std::make_pair(entryGetter, deathRecipient));
+        entryGetters_.InsertOrAssign(userId,
+            EntryGetterInfo{ entryGetter, deathRecipient, appInfo.tokenId });
     }
 }
 
@@ -3066,10 +3082,9 @@ int32_t PasteboardService::SetPasteDataInner(const AppInfo &appInfo, int fd, int
 
     auto tokenId = GetDataTokenId(pasteData);
     pasteData.SetTokenId(tokenId);
-    pasteData.SetRemote(false);
-    for (auto &record : pasteData.AllRecords()) {
-        record->SetGrantUriPermission(false);
-    }
+    pasteData.ClearRemoteTrustFlags();
+
+    BindGetterIdentity(delayGetter, entryGetter, appInfo.tokenId);
 
     AppInfo effectiveAppInfo = appInfo;
     if (static_cast<uint32_t>(tokenId) != appInfo.tokenId) {
@@ -3181,14 +3196,14 @@ void PasteboardService::RemovePasteData(int32_t userId)
     fuse_->OnRemoveData(userId);
     delayGetters_.ComputeIfPresent(userId, [](auto, auto &delayGetter) {
         RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_CHECK_SET_DELAY_COPY, DFX_SUCCESS, COVER_DELAY_DATA, DFX_SUCCESS);
-        if (delayGetter.first != nullptr && delayGetter.second != nullptr) {
-            delayGetter.first->AsObject()->RemoveDeathRecipient(delayGetter.second);
+        if (delayGetter.getter != nullptr && delayGetter.deathRecipient != nullptr) {
+            delayGetter.getter->AsObject()->RemoveDeathRecipient(delayGetter.deathRecipient);
         }
         return false;
     });
     entryGetters_.ComputeIfPresent(userId, [](auto, auto &entryGetter) {
-        if (entryGetter.first != nullptr && entryGetter.second != nullptr) {
-            entryGetter.first->AsObject()->RemoveDeathRecipient(entryGetter.second);
+        if (entryGetter.getter != nullptr && entryGetter.deathRecipient != nullptr) {
+            entryGetter.getter->AsObject()->RemoveDeathRecipient(entryGetter.deathRecipient);
         }
         return false;
     });
@@ -4893,7 +4908,7 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
     }
 
     auto [hasGetter, getter] = entryGetters_.Find(userId);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.first,
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.getter,
         static_cast<int32_t>(PasteboardError::NO_DELAY_GETTER), PASTEBOARD_MODULE_SERVICE,
         "entry getter not find, userId=%{public}d, dataId=%{public}u", userId, data.GetDataId());
 
@@ -4901,7 +4916,7 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
         std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
         value.maxDataSize_ = maxLocalCapacity_.load() - data.rawDataSize_;
     }
-    int32_t ret = getter.first->GetRecordValueByType(record.GetRecordId(), value);
+    int32_t ret = getter.getter->GetRecordValueByType(record.GetRecordId(), value);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
         PASTEBOARD_MODULE_SERVICE, "get local entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);
 
@@ -5088,7 +5103,7 @@ int32_t PasteboardService::ProcessRemoteDelayHtmlInner(const std::string &remote
 int32_t PasteboardService::GetFullDelayPasteData(int32_t userId, PasteData &data)
 {
     auto [hasGetter, getter] = entryGetters_.Find(userId);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.first,
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.getter,
         static_cast<int32_t>(PasteboardError::NO_DELAY_GETTER), PASTEBOARD_MODULE_SERVICE,
         "entry getter not find, userId=%{public}d, dataId=%{public}u", userId, data.GetDataId());
 
@@ -5099,7 +5114,7 @@ int32_t PasteboardService::GetFullDelayPasteData(int32_t userId, PasteData &data
     }
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(!delayEntryInfos.empty(), static_cast<int32_t>(PasteboardError::E_OK),
         PASTEBOARD_MODULE_SERVICE, "no delay entry");
-    DelayManager::GetLocalEntryValue(delayEntryInfos, getter.first, data);
+    DelayManager::GetLocalEntryValue(delayEntryInfos, getter.getter, data);
     {
         std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
         std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
@@ -5621,14 +5636,14 @@ void PasteboardService::ClearUriOnUninstall(int32_t userId, int32_t tokenId)
             tokenId, userId);
         ClearUriOnUninstall(pasteData);
         delayGetters_.ComputeIfPresent(userId, [](auto, auto &delayGetter) {
-            if (delayGetter.first != nullptr && delayGetter.second != nullptr) {
-                delayGetter.first->AsObject()->RemoveDeathRecipient(delayGetter.second);
+            if (delayGetter.getter != nullptr && delayGetter.deathRecipient != nullptr) {
+                delayGetter.getter->AsObject()->RemoveDeathRecipient(delayGetter.deathRecipient);
             }
             return false;
         });
         entryGetters_.ComputeIfPresent(userId, [](auto, auto &entryGetter) {
-            if (entryGetter.first != nullptr && entryGetter.second != nullptr) {
-                entryGetter.first->AsObject()->RemoveDeathRecipient(entryGetter.second);
+            if (entryGetter.getter != nullptr && entryGetter.deathRecipient != nullptr) {
+                entryGetter.getter->AsObject()->RemoveDeathRecipient(entryGetter.deathRecipient);
             }
             return false;
         });

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2024-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -16,7 +16,9 @@
 #include "pasteboard_entry_getter_stub.h"
 
 #include "ipc_skeleton.h"
+#include "ipasteboard_getter_response.h"
 #include "message_parcel_warp.h"
+#include "pasteboard_error.h"
 #include "pasteboard_hilog.h"
 #include "pasteboard_serv_ipc_interface_code.h"
 
@@ -27,6 +29,8 @@ PasteboardEntryGetterStub::PasteboardEntryGetterStub()
 {
     memberFuncMap_[static_cast<uint32_t>(PasteboardEntryGetterInterfaceCode::GET_RECORD_VALUE_BY_TYPE)] =
         &PasteboardEntryGetterStub::OnGetRecordValueByType;
+    memberFuncMap_[static_cast<uint32_t>(PasteboardEntryGetterInterfaceCode::GET_RECORD_VALUE_BY_TYPE_ASYNC)] =
+        &PasteboardEntryGetterStub::OnGetRecordValueByTypeAsync;
 }
 
 PasteboardEntryGetterStub::~PasteboardEntryGetterStub()
@@ -94,6 +98,44 @@ int32_t PasteboardEntryGetterStub::OnGetRecordValueByType(MessageParcel &data, M
     if (!messageReply.WriteRawData(reply, sendEntryTLV.data(), tlvSize)) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "write entry tlv raw data failed size:%{public}zu", tlvSize);
         return ERR_INVALID_VALUE;
+    }
+    return ERR_OK;
+}
+
+int32_t PasteboardEntryGetterStub::OnGetRecordValueByTypeAsync(MessageParcel &data, MessageParcel &reply)
+{
+    uint32_t recordId = data.ReadUint32();
+    int64_t rawDataSize = data.ReadInt64();
+    MessageParcelWarp messageData;
+    if (rawDataSize <= 0 || rawDataSize > messageData.GetRawDataSize()) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "invalid raw data size");
+        return ERR_INVALID_VALUE;
+    }
+    const uint8_t *rawData = reinterpret_cast<const uint8_t *>(messageData.ReadRawData(data, rawDataSize));
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(rawData != nullptr, ERR_INVALID_VALUE,
+        PASTEBOARD_MODULE_CLIENT, "read entry tlv raw data failed, size=%{public}" PRId64, rawDataSize);
+    std::vector<uint8_t> recvEntryTlv(rawData, rawData + rawDataSize);
+    PasteDataEntry entryValue;
+    bool ret = entryValue.Decode(recvEntryTlv);
+    if (!ret) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "unmarshall entry value failed");
+        return ERR_INVALID_VALUE;
+    }
+    uint64_t sessionId = data.ReadUint64();
+    sptr<IRemoteObject> responseRemote = data.ReadRemoteObject();
+    if (responseRemote == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "response remote is null");
+        return ERR_INVALID_VALUE;
+    }
+    auto result = GetRecordValueByType(recordId, entryValue);
+    std::vector<uint8_t> sendEntryTLV;
+    if (result == static_cast<int32_t>(PasteboardError::E_OK) && !entryValue.Encode(sendEntryTLV)) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "marshall entry value failed");
+        result = static_cast<int32_t>(PasteboardError::SERIALIZATION_ERROR);
+    }
+    int32_t sendResult = SendGetterResponse(responseRemote, sessionId, result, sendEntryTLV);
+    if (sendResult != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_CLIENT, "send response failed, ret:%{public}d", sendResult);
     }
     return ERR_OK;
 }
