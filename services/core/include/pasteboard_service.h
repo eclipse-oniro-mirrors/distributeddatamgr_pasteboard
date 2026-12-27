@@ -39,6 +39,7 @@
 #ifdef PB_COCKPIT_PLATFORM_ENABLE
 #include "pasteboard_subprofile_subscriber.h"
 #endif
+#include "pasteboard_dfx_manager.h"
 #include "pasteboard_dump_helper.h"
 #include "pasteboard_event_common.h"
 #include "paste_data_info.h"
@@ -198,6 +199,7 @@ public:
     static std::shared_mutex pasteDataMutex_;
 
 private:
+    friend class PasteboardDfxManager;
     std::atomic<bool> isCritical_ = false;
     std::mutex saMutex_;
     using Event = ClipPlugin::GlobalEvent;
@@ -527,6 +529,7 @@ private:
     ConcurrentMap<int32_t, std::pair<sptr<IPasteboardFuseGetter>, sptr<FuseGetterDeathRecipient>>>
         fuseGetters_;
     std::unique_ptr<PasteboardFuseManager> fuse_;
+    std::unique_ptr<PasteboardDfxManager> dfxManager_;
     ConcurrentMap<int32_t, uint64_t> copyTime_;
     std::set<uint32_t> readBundles_;
     std::shared_ptr<PasteBoardCommonEventSubscriber> commonEventSubscriber_ = nullptr;

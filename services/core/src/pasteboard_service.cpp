@@ -146,6 +146,7 @@ PasteboardService::PasteboardService(): SystemAbility(PASTEBOARD_SERVICE_ID, tru
     PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "PasteboardService Start.");
     PasteboardService::state_ = ServiceRunningState::STATE_NOT_START;
     fuse_ = std::make_unique<PasteboardFuseManager>();
+    dfxManager_ = std::make_unique<PasteboardDfxManager>(*this);
 }
 
 PasteboardService::~PasteboardService()
@@ -249,25 +250,7 @@ void PasteboardService::HandleInitFailure()
 
 void PasteboardService::InitializeDumpCommands()
 {
-    copyHistory = std::make_shared<Command>(std::vector<std::string>{ "--copy-history" },
-        "Dump access history last ten times.",
-        [this](const std::vector<std::string> &input, std::string &output) -> bool {
-            output = DumpHistory();
-            return true;
-        });
-    copyData = std::make_shared<Command>(std::vector<std::string>{ "--data" }, "Show copy data details.",
-        [this](const std::vector<std::string> &input, std::string &output) -> bool {
-            output = DumpData();
-            return true;
-        });
-    PasteboardDumpHelper::GetInstance().RegisterCommand(copyHistory);
-    PasteboardDumpHelper::GetInstance().RegisterCommand(copyData);
-    CommonEventSubscriber();
-    AccountStateSubscriber();
-#ifdef PB_COCKPIT_PLATFORM_ENABLE
-    SubProfileSubscriber();
-#endif // PB_COCKPIT_PLATFORM_ENABLE
-    PasteboardEventSubscriber();
+    dfxManager_->InitializeDumpCommands();
 }
 
 void PasteboardService::OnStop()
@@ -364,17 +347,7 @@ void PasteboardService::OnRemoveSecurityGuard()
 
 bool PasteboardService::IsBlockedBySecurityGuard(PasteData &data, uint32_t tokenId)
 {
-    if (data.IsRemote()) {
-        return false;
-    }
-    auto strategy = SecurityGuardAdapter::GetInstance().QueryStrategy(data.GetTokenId(), tokenId);
-    if (strategy == SecurityGuardAdapter::StrategyResult::DENY) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "blocked by strategy");
-        auto errCode = static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
-        HiViewAdapter::ReportUseBehaviour(data, HiViewAdapter::PASTE_STATE, errCode);
-        return true;
-    }
-    return false;
+    return dfxManager_->IsBlockedBySecurityGuard(data, tokenId);
 }
 
 PasteboardService::DelayGetterDeathRecipient::DelayGetterDeathRecipient(int32_t userId, PasteboardService &service)
@@ -512,22 +485,7 @@ void PasteboardService::HandleWifiOffAndClearDistributedEvent(int32_t userId)
 
 void PasteboardService::ReportUeCopyEvent(PasteData &pasteData, int64_t dataSize, int32_t result)
 {
-    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    auto res = (result == static_cast<int32_t>(PasteboardError::E_OK)) ? E_OK_OPERATION : result;
-    UeReportInfo reportInfo;
-    reportInfo.ret = res;
-    reportInfo.dataType = pasteData.GenerateDataType();
-    reportInfo.bundleName = appInfo.bundleName;
-    reportInfo.description = pasteData.GetReportDescription();
-    reportInfo.commonInfo = GetCommonState(dataSize);
-    reportInfo.timestamp = pasteData.GetProperty().timestamp;
-    UE_REPORT(UE_COPY, reportInfo,
-        "RECORD_NUM", reportInfo.description.recordNum,
-        "DATA_SIZE", reportInfo.commonInfo.dataSize,
-        "CURRENT_ACCOUNT_ID", reportInfo.commonInfo.currentAccountId,
-        "ENTRY_NUM", reportInfo.description.entryNum,
-        "MIMETYPES", reportInfo.description.mimeTypes,
-        "DATA_TIMESTAMP", reportInfo.timestamp);
+    dfxManager_->ReportUeCopyEvent(pasteData, dataSize, result);
 }
 
 void PasteboardService::InitServiceHandler()
@@ -1373,54 +1331,19 @@ bool PasteboardService::WriteRawData(const void *data, int64_t size, int &serFd)
 
 CommonInfo PasteboardService::GetCommonState(int64_t dataSize)
 {
-    CommonInfo commonInfo;
-    commonInfo.currentAccountId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
-    commonInfo.deviceType = DMAdapter::GetInstance().GetLocalDeviceType();
-    commonInfo.dataSize = dataSize;
-    return commonInfo;
+    return dfxManager_->GetCommonState(dataSize);
 }
 
 void PasteboardService::SetRadarEvent(const AppInfo &appInfo, PasteData &data, bool isPeerOnline,
     RadarReportInfo &radarReportInfo, const std::string &peerNetId)
 {
-#ifdef PB_DEVICE_MANAGER_ENABLE
-    DmDeviceInfo remoteDevice;
-    auto ret = DMAdapter::GetInstance().GetRemoteDeviceInfo(peerNetId, remoteDevice);
-    if (ret == static_cast<int32_t>(PasteboardError::E_OK)) {
-        DeviceManager::GetInstance().GetNetworkTypeByNetworkId(PASTEBOARD_SERVICE_SA_NAME, peerNetId,
-            radarReportInfo.pasteInfo.networkType);
-    }
-#endif
-    std::string peerUdid = DMAdapter::GetInstance().GetUdidByNetworkId(peerNetId);
-    radarReportInfo.stageRes = DFX_SUCCESS;
-    radarReportInfo.bundleName = appInfo.bundleName;
-    radarReportInfo.description = data.GetReportDescription();
-    radarReportInfo.pasteInfo.onlineDevNum = DMAdapter::GetInstance().GetDeviceNum();
-    radarReportInfo.pasteInfo.peerNetId = PasteboardDfxUntil::GetAnonymousID(peerNetId);
-    radarReportInfo.pasteInfo.peerUdid = PasteboardDfxUntil::GetAnonymousID(peerUdid);
-    radarReportInfo.pasteInfo.peerBundleName = data.GetOriginAuthority().first;
-    radarReportInfo.pasteInfo.isPeerOnline = isPeerOnline;
+    dfxManager_->SetRadarEvent(appInfo, data, isPeerOnline, radarReportInfo, peerNetId);
 }
 
 void PasteboardService::SetUeEvent(const AppInfo &appInfo, PasteData &data, bool isPeerOnline,
     UeReportInfo &ueReportInfo, const std::string &peerNetId)
 {
-#ifdef PB_DEVICE_MANAGER_ENABLE
-    DmDeviceInfo remoteDevice;
-    auto ret = DMAdapter::GetInstance().GetRemoteDeviceInfo(peerNetId, remoteDevice);
-    if (ret == static_cast<int32_t>(PasteboardError::E_OK)) {
-        DeviceManager::GetInstance().GetNetworkTypeByNetworkId(PASTEBOARD_SERVICE_SA_NAME, peerNetId,
-            ueReportInfo.pasteInfo.networkType);
-    }
-#endif
-    ueReportInfo.bundleName = appInfo.bundleName;
-    ueReportInfo.dataType = data.GenerateDataType();
-    ueReportInfo.pasteInfo.peerBundleName = data.GetOriginAuthority().first;
-    ueReportInfo.pasteInfo.isDistributed = data.IsRemote();
-    ueReportInfo.pasteInfo.isPeerOnline = isPeerOnline;
-    ueReportInfo.pasteInfo.onlineDevNum = DMAdapter::GetInstance().GetDeviceNum();
-    ueReportInfo.description = data.GetReportDescription();
-    ueReportInfo.timestamp = data.GetProperty().timestamp;
+    dfxManager_->SetUeEvent(appInfo, data, isPeerOnline, ueReportInfo, peerNetId);
 }
 
 int32_t PasteboardService::GetPasteData(int32_t userId, int &fd, int64_t &size, std::vector<uint8_t> &rawData,
@@ -2442,12 +2365,7 @@ int32_t PasteboardService::GetDataTokenId(PasteData &pasteData)
 
 void PasteboardService::ReportSetPasteDataRadar(const AppInfo &appInfo, PasteData &pasteData, int64_t dataSize)
 {
-    RadarReportInfo radarReportInfo;
-    radarReportInfo.stageRes = static_cast<int32_t>(pasteData.IsDelayData());
-    radarReportInfo.bundleName = appInfo.bundleName;
-    radarReportInfo.description = pasteData.GetReportDescription();
-    radarReportInfo.commonInfo = GetCommonState(dataSize);
-    COPY_RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_CHECK_SET_DELAY_COPY, radarReportInfo);
+    dfxManager_->ReportSetPasteDataRadar(appInfo, pasteData, dataSize);
 }
 
 int32_t PasteboardService::SaveData(const AppInfo &appInfo, PasteData &pasteData, int64_t dataSize,
@@ -4012,143 +3930,37 @@ void PasteboardService::NotifyObservers(std::string bundleName, int32_t userId, 
 
 bool PasteboardService::SetPasteboardHistory(HistoryInfo &info)
 {
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(info.userId != ERROR_USERID, false,
-        PASTEBOARD_MODULE_SERVICE, "invalid userId");
-    std::string history = std::move(info.time) + " " + std::move(info.bundleName) + " " + std::move(info.state) + " " +
-                          " " + std::move(info.remote) + " userId:" + std::to_string(info.userId);
-    constexpr const size_t DATA_HISTORY_SIZE = 10;
-    std::lock_guard<decltype(historyMutex_)> lg(historyMutex_);
-    if (dataHistory_.size() == DATA_HISTORY_SIZE) {
-        dataHistory_.erase(dataHistory_.begin());
-    }
-    dataHistory_.push_back(std::move(history));
-    return true;
+    return dfxManager_->SetPasteboardHistory(info);
 }
 
 int PasteboardService::Dump(int fd, const std::vector<std::u16string> &args)
 {
-    if (fd < 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid fd: %{public}d", fd);
-        return 0;
-    }
-    int uid = static_cast<int>(IPCSkeleton::GetCallingUid());
-    const int maxUid = 10000;
-    if (uid > maxUid) {
-        return 0;
-    }
-
-    std::vector<std::string> argsStr;
-    for (auto item : args) {
-        argsStr.emplace_back(Str16ToStr8(item));
-    }
-
-    if (PasteboardDumpHelper::GetInstance().Dump(fd, argsStr)) {
-        return 0;
-    }
-    return 0;
+    return dfxManager_->Dump(fd, args);
 }
 
 std::string PasteboardService::GetTime()
 {
-    constexpr int USEC_TO_MSEC = 1000;
-    time_t timeSeconds = time(0);
-    if (timeSeconds == -1) {
-        return FAIL_TO_GET_TIME_STAMP;
-    }
-    struct tm nowTime;
-    localtime_r(&timeSeconds, &nowTime);
-
-    struct timeval timeVal = { 0, 0 };
-    gettimeofday(&timeVal, nullptr);
-
-    std::string targetTime = std::to_string(nowTime.tm_year + 1900) + "-" + std::to_string(nowTime.tm_mon + 1) + "-" +
-                             std::to_string(nowTime.tm_mday) + " " + std::to_string(nowTime.tm_hour) + ":" +
-                             std::to_string(nowTime.tm_min) + ":" + std::to_string(nowTime.tm_sec) + "." +
-                             std::to_string(timeVal.tv_usec / USEC_TO_MSEC);
-    return targetTime;
+    return PasteboardDfxManager::GetTime();
 }
 
 std::string PasteboardService::DumpUserHistory(int32_t userId) const
 {
-    std::lock_guard<decltype(historyMutex_)> lg(historyMutex_);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(userId != ERROR_USERID, "Access history fail! invalid userId.",
-        PASTEBOARD_MODULE_SERVICE, "invalid userId");
-    std::string result;
-    if (!dataHistory_.empty()) {
-        result.append("Access history last ten times: ").append("\n");
-        for (auto iter = dataHistory_.rbegin(); iter != dataHistory_.rend(); ++iter) {
-            std::string userIdPrefix = " userId:" + std::to_string(userId);
-            size_t userIdPos = (*iter).find(userIdPrefix);
-            if (userIdPos != std::string::npos) {
-                std::string historyWithoutUserId = (*iter).substr(0, userIdPos);
-                result.append("          ").append(historyWithoutUserId).append("\n");
-            }
-        }
-    } else {
-        result.append("Access history fail! dataHistory_ no data.").append("\n");
-    }
-    return result;
+    return dfxManager_->DumpUserHistory(userId);
 }
 
 std::string PasteboardService::DumpHistory() const
 {
-    auto foregroundUsers = ResolveForegroundUsers();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!foregroundUsers.empty(), "Access history fail! no foreground user.",
-        PASTEBOARD_MODULE_SERVICE, "no foreground user");
-    std::string result;
-    for (const auto &ctx : foregroundUsers) {
-        if (ctx.userId == ERROR_USERID) {
-            continue;
-        }
-        result += "UserId: " + std::to_string(ctx.userId) + "\n";
-        result += DumpUserHistory(ctx.userId);
-    }
-    return result;
+    return dfxManager_->DumpHistory();
 }
 
 std::string PasteboardService::DumpUserData(int32_t userId)
 {
-    auto it = clips_.Find(userId);
-    if (!it.first || it.second == nullptr) {
-        return "No copy data.\n";
-    }
-    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
-    size_t recordCounts = it.second->GetRecordCount();
-    auto property = it.second->GetProperty();
-    std::string shareOption;
-    PasteData::ShareOptionToString(property.shareOption, shareOption);
-    std::string sourceDevice = property.isRemote ? "remote" : "local";
-    std::string result;
-    result.append("|Owner       :  ").append(property.bundleName).append("\n")
-        .append("|Timestamp   :  ").append(property.setTime).append("\n")
-        .append("|Share Option:  ").append(shareOption).append("\n")
-        .append("|Record Count:  ").append(std::to_string(recordCounts)).append("\n")
-        .append("|Mime types  :  {");
-    if (!property.mimeTypes.empty()) {
-        for (size_t i = 0; i < property.mimeTypes.size(); ++i) {
-            result.append(property.mimeTypes[i]).append(",");
-        }
-    }
-    result.append("}").append("\n").append("|source device:  ").append(sourceDevice);
-    return result;
+    return dfxManager_->DumpUserData(userId);
 }
 
 std::string PasteboardService::DumpData()
 {
-    auto foregroundUsers = ResolveForegroundUsers();
-    if (foregroundUsers.empty()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "query foreground users failed.");
-        return "";
-    }
-    std::string result;
-    for (const auto &ctx : foregroundUsers) {
-        if (ctx.userId == ERROR_USERID) {
-            continue;
-        }
-        result += "UserId: " + std::to_string(ctx.userId) + "\n";
-        result += DumpUserData(ctx.userId);
-    }
-    return result;
+    return dfxManager_->DumpData();
 }
 
 bool PasteboardService::IsFocusedApp(uint32_t tokenId)
@@ -4397,44 +4209,12 @@ FocusedAppInfo PasteboardService::GetFocusedAppInfo() const
 
 void PasteboardService::SetPasteDataDot(PasteData &pasteData, const int32_t &userId)
 {
-    auto bundleName = pasteData.GetBundleName();
-    HistoryInfo info{ pasteData.GetTime(), bundleName, "set", "", userId };
-    SetPasteboardHistory(info);
-
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "SetPasteData Report!");
-    Reporter::GetInstance().PasteboardBehaviour().Report(
-        { static_cast<int>(BehaviourPasteboardState::BPS_COPY_STATE), bundleName });
-
-    int state = static_cast<int>(StatisticPasteboardState::SPS_COPY_STATE);
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "SetPasteData GetTextSize!");
-    size_t dataSize = pasteData.GetTextSize();
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "SetPasteData timeC!");
-    CalculateTimeConsuming timeC(dataSize, state);
+    dfxManager_->SetPasteDataDot(pasteData, userId);
 }
 
 void PasteboardService::GetPasteDataDot(PasteData &pasteData, const std::string &bundleName, const int32_t &userId)
 {
-    std::string remote;
-    if (pasteData.IsRemote()) {
-        remote = "remote";
-    }
-    std::string time = GetTime();
-    HistoryInfo info{ time, bundleName, "get", remote, userId };
-    SetPasteboardHistory(info);
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "GetPasteData Report!");
-    int pState = StatisticPasteboardState::SPS_INVALID_STATE;
-    int bState = BehaviourPasteboardState::BPS_INVALID_STATE;
-    if (pasteData.IsRemote()) {
-        pState = static_cast<int>(StatisticPasteboardState::SPS_REMOTE_PASTE_STATE);
-        bState = static_cast<int>(BehaviourPasteboardState::BPS_REMOTE_PASTE_STATE);
-    } else {
-        pState = static_cast<int>(StatisticPasteboardState::SPS_PASTE_STATE);
-        bState = static_cast<int>(BehaviourPasteboardState::BPS_PASTE_STATE);
-    };
-
-    Reporter::GetInstance().PasteboardBehaviour().Report({ bState, bundleName });
-    size_t dataSize = pasteData.GetTextSize();
-    CalculateTimeConsuming timeC(dataSize, pState);
+    dfxManager_->GetPasteDataDot(pasteData, bundleName, userId);
 }
 
 static std::pair<std::shared_ptr<PasteData>, PasteDateResult> MakeRemoteTaskError()
