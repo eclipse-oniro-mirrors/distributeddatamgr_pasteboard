@@ -40,6 +40,7 @@
 #include "pasteboard_subprofile_subscriber.h"
 #endif
 #include "pasteboard_data_handler.h"
+#include "pasteboard_delay_handler.h"
 #include "pasteboard_dfx_manager.h"
 #include "pasteboard_dump_helper.h"
 #include "pasteboard_remote_data_manager.h"
@@ -212,6 +213,7 @@ private:
     friend class PasteboardDistributedManager;
     friend class PasteboardRemoteDataManager;
     friend class PasteboardDataHandler;
+    friend class PasteboardDelayHandler;
     std::atomic<bool> isCritical_ = false;
     std::mutex saMutex_;
     using Event = ClipPlugin::GlobalEvent;
@@ -529,6 +531,7 @@ private:
     std::unique_ptr<PasteboardDistributedManager> distributedManager_;
     std::unique_ptr<PasteboardRemoteDataManager> remoteDataManager_;
     std::unique_ptr<PasteboardDataHandler> dataHandler_;
+    std::unique_ptr<PasteboardDelayHandler> delayHandler_;
     ConcurrentMap<int32_t, uint64_t> copyTime_;
     std::set<uint32_t> readBundles_;
     std::shared_ptr<PasteBoardCommonEventSubscriber> commonEventSubscriber_ = nullptr;
