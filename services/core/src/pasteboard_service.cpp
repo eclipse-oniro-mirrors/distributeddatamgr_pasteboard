@@ -14,6 +14,10 @@
  */
 #include "pasteboard_service.h"
 
+#include "input_event_callback.h"
+#include "pasteboard_account_state_subscriber.h"
+#include "pasteboard_common_event_subscriber.h"
+
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -108,18 +112,14 @@ constexpr const char *UE_PASTE = "DISTRIBUTED_PASTEBOARD_PASTE";
 constexpr const char *FILE_DOCS_URI_PREFIX = "file://docs/";
 constexpr const char *FILEMANAGER_KEY = "filemanager";
 constexpr int32_t INVALID_VERSION = -1;
-constexpr int32_t WIFI_DISABLED = 1;
 constexpr int32_t ADD_PERMISSION_CHECK_SDK_VERSION = 12;
-constexpr int32_t CTRLV_EVENT_SIZE = 2;
 constexpr int32_t CONTROL_TYPE_ALLOW_SEND_RECEIVE = 1;
-constexpr uint32_t EVENT_TIME_OUT = 2000;
 constexpr uint32_t MAX_RECOGNITION_LENGTH = 1000;
 constexpr int32_t DEVICE_COLLABORATION_UID = 5521;
 constexpr uint64_t SYSTEM_APP_MASK = (static_cast<uint64_t>(1) << 32);
 constexpr uint32_t MAX_BUNDLE_NAME_LENGTH = 127;
 constexpr int64_t MIN_ASHMEM_DATA_SIZE = 32 * 1024;
 constexpr int32_t E_OK_OPERATION = 0;
-constexpr int32_t SET_VALUE_SUCCESS = 1;
 constexpr uid_t ANCO_SERVICE_BROKER_UID = 5557;
 constexpr float RECALCULATE_DATA_SIZE = 0.9;
 constexpr uint16_t MAX_TRANSFER_SIZE = 1300;
@@ -5496,116 +5496,6 @@ void PasteboardService::SetCurrentEvent(ClipPlugin::GlobalEvent event)
     currentEvent_ = std::move(event);
 }
 
-void PasteBoardCommonEventSubscriber::OnReceiveEvent(const EventFwk::CommonEventData &data)
-{
-    std::thread thread([=] {
-        OnReceiveEventInner(data);
-    });
-    PasteBoardCommonUtils::SetThreadTaskName(thread, "OnReceiveEvent");
-    thread.detach();
-}
-
-void PasteBoardCommonEventSubscriber::OnReceiveEventInner(const EventFwk::CommonEventData &data)
-{
-    auto want = data.GetWant();
-    std::string action = want.GetAction();
-    int32_t eventState = data.GetCode();
-    int32_t userId = data.GetCode();
-
-    if (action == EventFwk::CommonEventSupport::COMMON_EVENT_USER_SWITCHED) {
-        HandleUserSwitched(data);
-    } else if (action == EventFwk::CommonEventSupport::COMMON_EVENT_USER_STOPPING) {
-        HandleUserStopping(data);
-    } else if (action == EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_LOCKED) {
-        HandleScreenLocked(data);
-    } else if (action == EventFwk::CommonEventSupport::COMMON_EVENT_SCREEN_UNLOCKED) {
-        HandleScreenUnlocked(data);
-    } else if (action == EventFwk::CommonEventSupport::COMMON_EVENT_PACKAGE_REMOVED) {
-        HandlePackageRemoved(want);
-    } else if (action == EventFwk::CommonEventSupport::COMMON_EVENT_WIFI_POWER_STATE && eventState == WIFI_DISABLED) {
-        HandleWifiDisabled(userId);
-    }
-}
-
-void PasteBoardCommonEventSubscriber::HandleUserSwitched(const EventFwk::CommonEventData &data)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (pasteboardService_ != nullptr) {
-        auto context = pasteboardService_->ResolveEventUser(data);
-        if (!context.isValid) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "user switched userId invalid.");
-            return;
-        }
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "user id switched: %{public}d", context.userId);
-        pasteboardService_->ChangeStoreStatus(context.userId);
-        pasteboardService_->switch_.DeInit();
-        pasteboardService_->switch_.Init(context.userId);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetSwitch end, userId=%{public}d", context.userId);
-    }
-}
-
-void PasteBoardCommonEventSubscriber::HandleUserStopping(const EventFwk::CommonEventData &data)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (pasteboardService_ != nullptr) {
-        auto context = pasteboardService_->ResolveEventUser(data);
-        if (!context.isValid) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "user stopping userId invalid.");
-            return;
-        }
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "user id is stopping: %{public}d", context.userId);
-        pasteboardService_->ClearByEventUser(context.userId);
-    }
-}
-
-void PasteBoardCommonEventSubscriber::HandleScreenLocked(const EventFwk::CommonEventData &data)
-{
-    if (pasteboardService_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "pasteboardService_ is null.");
-        return;
-    }
-    auto context = pasteboardService_->ResolveUserIdFromWant(data.GetWant());
-    if (!context.isValid) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "screen locked userId invalid.");
-        return;
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "screen is locked, userId=%{public}d", context.userId);
-    pasteboardService_->screenStatusMap_.InsertOrAssign(context.userId, ScreenEvent::ScreenLocked);
-}
-
-void PasteBoardCommonEventSubscriber::HandleScreenUnlocked(const EventFwk::CommonEventData &data)
-{
-    if (pasteboardService_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "pasteboardService_ is null.");
-        return;
-    }
-    auto context = pasteboardService_->ResolveUserIdFromWant(data.GetWant());
-    if (!context.isValid) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "screen unlocked userId invalid.");
-        return;
-    }
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "screen is unlocked, userId=%{public}d", context.userId);
-    pasteboardService_->screenStatusMap_.InsertOrAssign(context.userId, ScreenEvent::ScreenUnlocked);
-}
-
-void PasteBoardCommonEventSubscriber::HandlePackageRemoved(const EventFwk::Want &want)
-{
-    auto tokenId = want.GetIntParam("accessTokenId", -1);
-    if (pasteboardService_ != nullptr) {
-        auto context = pasteboardService_->ResolveUserIdFromWant(want);
-        if (!context.isValid) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "package removed userId invalid.");
-            return;
-        }
-        pasteboardService_->ClearUriOnUninstall(context.userId, tokenId);
-    }
-}
-
-void PasteBoardCommonEventSubscriber::HandleWifiDisabled(int32_t userId)
-{
-    pasteboardService_->HandleWifiOffAndClearDistributedEvent(userId);
-}
-
 void PasteboardService::ClearUriOnUninstall(int32_t userId, int32_t tokenId)
 {
     PASTEBOARD_CHECK_AND_RETURN_LOGE(tokenId >= 0, PASTEBOARD_MODULE_SERVICE, "tokenId is invalid");
@@ -5666,27 +5556,6 @@ void PasteboardService::ClearUriOnUninstall(std::shared_ptr<PasteData> pasteData
     });
     PasteBoardCommonUtils::SetThreadTaskName(thread, "ClearUriUninsta");
     thread.detach();
-}
-
-void PasteBoardAccountStateSubscriber::OnStateChanged(const AccountSA::OsAccountStateData &data)
-{
-    std::thread thread([=]() {
-        OnStateChangedInner(data);
-    });
-    PasteBoardCommonUtils::SetThreadTaskName(thread, "OnStateChanged");
-    thread.detach();
-}
-
-void PasteBoardAccountStateSubscriber::OnStateChangedInner(const AccountSA::OsAccountStateData &data)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "state: %{public}d, fromId: %{public}d, toId: %{public}d,"
-        "callback is nullptr: %{public}d", data.state, data.fromId, data.toId, data.callback == nullptr);
-    if (data.state == AccountSA::OsAccountState::STOPPING && pasteboardService_ != nullptr) {
-        pasteboardService_->CloseDistributedStore(data.fromId, true);
-    }
-    if (data.callback != nullptr) {
-        data.callback->OnComplete();
-    }
 }
 
 bool PasteboardService::SubscribeKeyboardEvent()
@@ -5968,101 +5837,6 @@ std::vector<std::string> PasteboardService::DecodeMimeTypes(const std::vector<ui
         index += len;
     }
     return mimeTypes;
-}
-
-void InputEventCallback::OnKeyInputEventForPaste(std::shared_ptr<MMI::KeyEvent> keyEvent) const
-{
-    auto keyItems = keyEvent->GetKeyItems();
-    if (keyItems.size() != CTRLV_EVENT_SIZE) {
-        return;
-    }
-    if ((keyEvent->GetKeyAction() == MMI::KeyEvent::KEY_ACTION_DOWN) &&
-        (((keyItems[0].GetKeyCode() == MMI::KeyEvent::KEYCODE_CTRL_LEFT) ||
-        (keyItems[0].GetKeyCode() == MMI::KeyEvent::KEYCODE_CTRL_RIGHT)) &&
-        keyItems[1].GetKeyCode() == MMI::KeyEvent::KEYCODE_V)) {
-        int32_t windowId = keyEvent->GetTargetWindowId();
-        std::unique_lock<std::shared_mutex> lock(inputEventMutex_);
-        windowPid_ = MMI::InputManager::GetInstance()->GetWindowPid(windowId);
-        actionTime_ =
-            static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-        std::shared_ptr<BlockObject<int32_t>> block = nullptr;
-        {
-            std::unique_lock<std::shared_mutex> blockMapLock(blockMapMutex_);
-            auto it = blockMap_.find(windowPid_);
-            if (it != blockMap_.end()) {
-                block = it->second;
-            } else {
-                block = std::make_shared<BlockObject<int32_t>>(WAIT_TIME_OUT, 0);
-                blockMap_.insert(std::make_pair(windowPid_, block));
-            }
-        }
-        if (block != nullptr) {
-            block->SetValue(SET_VALUE_SUCCESS);
-        }
-    }
-}
-
-void InputEventCallback::OnInputEvent(std::shared_ptr<MMI::KeyEvent> keyEvent) const
-{
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "keyEvent, inputType_ = %{public}d", inputType_);
-    if (inputType_ == INPUTTYPE_PASTE) {
-        OnKeyInputEventForPaste(keyEvent);
-    } else if (inputType_ == INPUTTYPE_PRESYNC) {
-        if (pasteboardService_) {
-            pasteboardService_->PreSyncRemotePasteboardData();
-        }
-    } else {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid inputType_ = %{public}d", inputType_);
-    }
-}
-
-void InputEventCallback::OnInputEvent(std::shared_ptr<MMI::PointerEvent> pointerEvent) const
-{
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "pointerEvent, inputType_ = %{public}d", inputType_);
-    if (inputType_ == INPUTTYPE_PRESYNC) {
-        if (pasteboardService_) {
-            pasteboardService_->PreSyncRemotePasteboardData();
-        }
-    }
-}
-
-void InputEventCallback::OnInputEvent(std::shared_ptr<MMI::AxisEvent> axisEvent) const {}
-
-bool InputEventCallback::IsCtrlVProcess(uint32_t callingPid, bool isFocused)
-{
-    std::shared_ptr<BlockObject<int32_t>> block = nullptr;
-    {
-        std::unique_lock<std::shared_mutex> blockMapLock(blockMapMutex_);
-        auto it = blockMap_.find(callingPid);
-        if (it != blockMap_.end()) {
-            block = it->second;
-        } else {
-            block = std::make_shared<BlockObject<int32_t>>(WAIT_TIME_OUT, 0);
-            blockMap_.insert(std::make_pair(callingPid, block));
-        }
-    }
-    if (block != nullptr) {
-        block->GetValue();
-    }
-    std::shared_lock<std::shared_mutex> lock(inputEventMutex_);
-    auto curTime = static_cast<uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-    auto ret = (callingPid == static_cast<uint32_t>(windowPid_) || isFocused) && curTime >= actionTime_ &&
-        curTime - actionTime_ < EVENT_TIME_OUT;
-    if (!ret) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "windowPid is: %{public}d, callingPid is: %{public}d,"
-            "curTime is: %{public}" PRIu64 ", actionTime is: %{public}" PRIu64 ", isFocused is: %{public}d",
-            windowPid_, callingPid, curTime, actionTime_, isFocused);
-    }
-    return ret;
-}
-
-void InputEventCallback::Clear()
-{
-    std::unique_lock<std::shared_mutex> lock(inputEventMutex_);
-    actionTime_ = 0;
-    windowPid_ = 0;
-    std::unique_lock<std::shared_mutex> blockMapLock(blockMapMutex_);
-    blockMap_.clear();
 }
 } // namespace MiscServices
 } // namespace OHOS
