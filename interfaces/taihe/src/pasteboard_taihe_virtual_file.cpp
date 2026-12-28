@@ -86,10 +86,6 @@ static bool IsAniNullOrUndefined(ani_env *env, ani_object object)
     if (status != ANI_OK || isNullOrUndefined) {
         return true;
     }
-    status = env->Reference_IsNull(object, &isNullOrUndefined);
-    if (status != ANI_OK || isNullOrUndefined) {
-        return true;
-    }
     return false;
 }
 
