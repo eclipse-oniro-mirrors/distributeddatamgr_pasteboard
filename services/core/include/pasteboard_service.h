@@ -31,7 +31,6 @@
 #include "i_paste_data_processor.h"
 #include "ientity_recognition_observer.h"
 #include "ipasteboard_fuse_getter.h"
-#include "input_event_callback.h"
 #include "input_manager.h"
 #include "loader.h"
 #include "pasteboard_account_state_subscriber.h"
@@ -98,6 +97,33 @@ struct FocusedAppInfo {
     uint32_t width = 0;
     uint32_t height = 0;
     sptr<IRemoteObject> abilityToken = nullptr;
+};
+
+class PasteboardService;
+class InputEventCallback : public MMI::IInputEventConsumer {
+public:
+    enum InputType : int32_t {
+        INPUTTYPE_PASTE = 0,
+        INPUTTYPE_PRESYNC,
+    };
+    InputEventCallback(int32_t inputType = INPUTTYPE_PASTE, PasteboardService *pasteboardService = nullptr)
+        : inputType_(inputType), pasteboardService_(pasteboardService) {};
+    void OnInputEvent(std::shared_ptr<MMI::KeyEvent> keyEvent) const override;
+    void OnInputEvent(std::shared_ptr<MMI::PointerEvent> pointerEvent) const override;
+    void OnInputEvent(std::shared_ptr<MMI::AxisEvent> axisEvent) const override;
+    void OnKeyInputEventForPaste(std::shared_ptr<MMI::KeyEvent> keyEvent) const;
+    bool IsCtrlVProcess(uint32_t callingPid, bool isFocused);
+    void Clear();
+
+private:
+    static constexpr uint32_t WAIT_TIME_OUT = 100;
+    mutable int32_t windowPid_ = -1;
+    mutable uint64_t actionTime_ = 0;
+    mutable std::shared_mutex inputEventMutex_;
+    mutable std::shared_mutex blockMapMutex_;
+    mutable std::map<uint32_t, std::shared_ptr<BlockObject<int32_t>>> blockMap_;
+    int32_t inputType_ = INPUTTYPE_PASTE;
+    PasteboardService *pasteboardService_ = nullptr;
 };
 
 class PasteboardService final : public SystemAbility, public PasteboardServiceStub {
