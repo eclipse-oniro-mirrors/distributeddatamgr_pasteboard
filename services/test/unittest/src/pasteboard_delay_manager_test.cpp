@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -79,6 +79,23 @@ public:
     {
         return nullptr;
     }
+};
+
+class CountingEntryGetterImpl : public IPasteboardEntryGetter {
+public:
+    int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry &entry) override
+    {
+        callCount++;
+        entry.rawDataSize_ = 100;
+        return static_cast<int32_t>(PasteboardError::E_OK);
+    }
+
+    sptr<IRemoteObject> AsObject() override
+    {
+        return nullptr;
+    }
+
+    int32_t callCount = 0;
 };
 
 /**
@@ -305,5 +322,27 @@ HWTEST_F(PasteboardDelayManagerTest, GetLocalEntryValueTest001, TestSize.Level1)
     DelayManager::GetLocalEntryValue(delayEntryInfos, entryGetter, pasteData);
     EXPECT_EQ(pasteData.rawDataSize_, finalDataSize);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetLocalEntryValueTest001 end");
+}
+
+/**
+ * @tc.name: GetLocalEntryValueTest002
+ * @tc.desc: test DelayManager::GetLocalEntryValue skips fetching entries from the
+ *           entry getter when the cached data has reached the local capacity
+ * @tc.type: FUNC
+ */
+HWTEST_F(PasteboardDelayManagerTest, GetLocalEntryValueTest002, TestSize.Level1)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetLocalEntryValueTest002 start");
+    int64_t capacity = MessageParcelWarp::GetRawDataSize();
+    PasteData pasteData;
+    pasteData.rawDataSize_ = capacity;
+    auto entry = std::make_shared<PasteDataEntry>();
+    entry->SetUtdId(UTDID_PLAIN_TEXT);
+    std::vector<DelayEntryInfo> delayEntryInfos = { {1, 1, entry} };
+    auto countingEntryGetter = sptr<CountingEntryGetterImpl>::MakeSptr();
+    DelayManager::GetLocalEntryValue(delayEntryInfos, countingEntryGetter, pasteData);
+    EXPECT_EQ(countingEntryGetter->callCount, 0);
+    EXPECT_EQ(pasteData.rawDataSize_, capacity);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetLocalEntryValueTest002 end");
 }
 } // namespace OHOS::MiscServices
