@@ -572,8 +572,7 @@ int32_t PasteboardService::ClearInner(const AppInfo &appInfo)
         PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearInner: found data for userId=%{public}d, erasing",
             appInfo.userId);
         clips_.Erase(appInfo.userId);
-        delayDataId_ = 0;
-        delayTokenId_ = 0;
+        UpdateDelayDataCaller(0, 0);
         std::lock_guard<std::mutex> lck(hintMutex_);
         auto hintItem = hints_.find(appInfo.userId);
         if (hintItem != hints_.end()) {
@@ -592,6 +591,19 @@ int32_t PasteboardService::ClearInner(const AppInfo &appInfo)
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearInner leave: clips_.Size=%{public}zu, userId=%{public}d",
         clips_.Size(), appInfo.userId);
     return ERR_OK;
+}
+
+bool PasteboardService::IsDelayDataCaller(uint32_t dataId, uint32_t tokenId)
+{
+    std::lock_guard<std::mutex> lock(delayDataMutex_);
+    return dataId == delayDataId_ && tokenId == delayTokenId_;
+}
+
+void PasteboardService::UpdateDelayDataCaller(uint32_t dataId, uint32_t tokenId)
+{
+    std::lock_guard<std::mutex> lock(delayDataMutex_);
+    delayDataId_ = dataId;
+    delayTokenId_ = tokenId;
 }
 
 int32_t PasteboardService::GetChangeCount(uint32_t &changeCount)
@@ -878,6 +890,10 @@ int32_t PasteboardService::GetRecordValueByType(int32_t userId, uint32_t dataId,
 int32_t PasteboardService::GetRecordValueByTypeInner(const AppInfo &appInfo, uint32_t dataId,
     uint32_t recordId, int64_t &rawDataSize, std::vector<uint8_t> &buffer, int &fd)
 {
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(IsDelayDataCaller(dataId, tokenId) || VerifyPermission(tokenId),
+        static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "check permission failed, calling pid is %{public}d", IPCSkeleton::GetCallingPid());
     MessageParcelWarp messageReply;
     if (rawDataSize <= 0 || rawDataSize > messageReply.GetRawDataSize()) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid raw data size:%{public}" PRId64, rawDataSize);
@@ -947,9 +963,9 @@ int32_t PasteboardService::GetRecordValueByType(int64_t &rawDataSize,
 int32_t PasteboardService::GetRecordValueByType(uint32_t dataId, uint32_t recordId, PasteDataEntry &value)
 {
     auto tokenId = IPCSkeleton::GetCallingTokenID();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE((dataId == delayDataId_ && tokenId == delayTokenId_) ||
-        VerifyPermission(tokenId), static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR),
-        PASTEBOARD_MODULE_SERVICE, "check permission failed, calling pid is %{public}d", IPCSkeleton::GetCallingPid());
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(IsDelayDataCaller(dataId, tokenId) || VerifyPermission(tokenId),
+        static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "check permission failed, calling pid is %{public}d", IPCSkeleton::GetCallingPid());
 
     auto appInfo = GetAppInfo(tokenId);
     return GetRecordValueByType(appInfo, dataId, recordId, value);
@@ -975,10 +991,6 @@ int32_t PasteboardService::GetRecordValueByType(const AppInfo &appInfo,
     uint32_t dataId, uint32_t recordId, PasteDataEntry &value)
 {
     auto tokenId = IPCSkeleton::GetCallingTokenID();
-    auto callPid = IPCSkeleton::GetCallingPid();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE((dataId == delayDataId_ && tokenId == delayTokenId_) ||
-        VerifyPermission(tokenId), static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR),
-        PASTEBOARD_MODULE_SERVICE, "check permission failed, calling pid is %{public}d", callPid);
 
     auto [hasData, data] = clips_.Find(appInfo.userId);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasData && data, static_cast<int32_t>(PasteboardError::NO_DATA_ERROR),
@@ -1515,8 +1527,7 @@ int32_t PasteboardService::GetPasteDataInner(const AppInfo &appInfo, int &fd, in
 
 void PasteboardService::HandleDelayDataAndFuse(const AppInfo &appInfo, const PasteData &data)
 {
-    delayDataId_ = data.GetDataId();
-    delayTokenId_ = appInfo.tokenId;
+    UpdateDelayDataCaller(data.GetDataId(), appInfo.tokenId);
     if (HasVirtualFileData()) {
         int32_t fuseRet = fuse_->OnGetData(appInfo.userId);
         if (fuseRet != 0) {
@@ -2514,8 +2525,7 @@ void PasteboardService::ClearAgedData(int32_t userId)
     auto data = clips_.Find(userId);
     if (data.first) {
         clips_.Erase(userId);
-        delayDataId_ = 0;
-        delayTokenId_ = 0;
+        UpdateDelayDataCaller(0, 0);
     }
     copyTime_.Erase(userId);
     RefreshCriticalState();
@@ -4901,6 +4911,10 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
         std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
         value.maxDataSize_ = maxLocalCapacity_.load() - data.rawDataSize_;
     }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(value.maxDataSize_ > 0,
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
+        "no space, dataSize=%{public}" PRId64 ", maxDataSize=%{public}" PRId64, data.rawDataSize_,
+        value.maxDataSize_);
     int32_t ret = getter.first->GetRecordValueByType(record.GetRecordId(), value);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
         PASTEBOARD_MODULE_SERVICE, "get local entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);

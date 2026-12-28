@@ -513,6 +513,8 @@ private:
     int32_t GetRecordValueByType(uint32_t dataId, uint32_t recordId, PasteDataEntry &value);
     int32_t GetRecordValueByType(const AppInfo &appInfo, uint32_t dataId, uint32_t recordId,
         PasteDataEntry &value);
+    bool IsDelayDataCaller(uint32_t dataId, uint32_t tokenId);
+    void UpdateDelayDataCaller(uint32_t dataId, uint32_t tokenId);
     int32_t FindRecordEntry(std::shared_ptr<PasteData> data, uint32_t recordId, const std::string &utdId,
         std::shared_ptr<PasteDataRecord> &record, std::shared_ptr<PasteDataEntry> &entry, bool &isRemoteData);
     int32_t GetRecordValueByTypeInner(const AppInfo &appInfo, uint32_t dataId,
@@ -569,6 +571,7 @@ private:
     std::atomic<uint32_t> dataId_ = 0;
     std::atomic<uint32_t> delayTokenId_ = 0;
     std::atomic<uint32_t> delayDataId_ = 0;
+    std::mutex delayDataMutex_;
     static std::mutex historyMutex_;
     std::mutex bundleMutex_;
     std::mutex readBundleMutex_;
