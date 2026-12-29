@@ -29,6 +29,7 @@ const std::string UTDID_HYPERLINK = "general.hyperlink";
 const std::string UTDID_HTML = "general.html";
 const std::string UTDID_FILE_URI = "general.file-uri";
 const std::string UTDID_PIXEL_MAP = "openharmony.pixel-map";
+const int64_t ENTRY_RAW_DATA_SIZE = 100;
 
 std::shared_mutex PasteboardService::pasteDataMutex_;
 
@@ -86,7 +87,7 @@ public:
     int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry &entry) override
     {
         callCount++;
-        entry.rawDataSize_ = 100;
+        entry.rawDataSize_ = ENTRY_RAW_DATA_SIZE;
         return static_cast<int32_t>(PasteboardError::E_OK);
     }
 

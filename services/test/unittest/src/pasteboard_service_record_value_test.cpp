@@ -40,6 +40,8 @@ namespace {
     const uint32_t CALLING_TOKEN_RANDOM = 333;
     const uint32_t DATA_ID_RANDOM = 123;
     const uint32_t RECORD_ID_RANDOM = 1;
+    const int64_t ENTRY_RAW_DATA_SIZE = 100;
+    const int64_t REMAINING_CAPACITY_SIZE = 200;
     const std::string UTDID_PLAIN_TEXT = "general.plain-text";
 }
 } // namespace MiscServices
@@ -164,7 +166,7 @@ public:
     int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry &entry) override
     {
         callCount++;
-        entry.rawDataSize_ = 100;
+        entry.rawDataSize_ = ENTRY_RAW_DATA_SIZE;
         return static_cast<int32_t>(PasteboardError::E_OK);
     }
 
@@ -448,7 +450,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetRecordValueByTypeTest003, TestSize
  * @tc.mock:
  *   GetEntry → a plain-text entry without local content
  *   HasContent → false, so the value must be fetched from the entry getter
- *   CountingEntryGetterImpl → rawDataSize_ = 100, the fetched size is accounted
+ *   CountingEntryGetterImpl → rawDataSize_ = ENTRY_RAW_DATA_SIZE, the fetched size is accounted
  */
 HWTEST_F(PasteboardServiceRecordValueTest, GetLocalEntryValueTest002, TestSize.Level1)
 {
@@ -459,7 +461,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetLocalEntryValueTest002, TestSize.L
     auto record = PasteDataRecord::NewPlainTextRecord("record");
     data->AddRecord(record);
     int64_t capacity = service.maxLocalCapacity_.load();
-    data->rawDataSize_ = capacity - 200;
+    data->rawDataSize_ = capacity - REMAINING_CAPACITY_SIZE;
     service.clips_.InsertOrAssign(ACCOUNT_IDS_RANDOM, data);
 
     auto entry = std::make_shared<PasteDataEntry>();
@@ -476,7 +478,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetLocalEntryValueTest002, TestSize.L
     int32_t result = service.GetLocalEntryValue(ACCOUNT_IDS_RANDOM, *data, *record, value);
     EXPECT_EQ(result, static_cast<int32_t>(PasteboardError::E_OK));
     EXPECT_EQ(entryGetter->callCount, 1);
-    EXPECT_EQ(data->rawDataSize_, capacity - 100);
+    EXPECT_EQ(data->rawDataSize_, capacity - REMAINING_CAPACITY_SIZE + ENTRY_RAW_DATA_SIZE);
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetLocalEntryValueTest002 end");
 }
 } // namespace MiscServices
