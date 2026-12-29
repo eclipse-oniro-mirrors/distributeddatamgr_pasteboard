@@ -94,6 +94,7 @@ constexpr const char *SECURE_PASTE_PERMISSION = "ohos.permission.SECURE_PASTE";
 constexpr const char *READ_PASTEBOARD_PERMISSION = "ohos.permission.READ_PASTEBOARD";
 constexpr const char *GET_DATA_APP = "GET_DATA_APP";
 constexpr const char *UE_PASTE = "DISTRIBUTED_PASTEBOARD_PASTE";
+constexpr int32_t INVALID_VERSION = -1;
 constexpr uint32_t MAX_RECOGNITION_LENGTH = 1000;
 constexpr uint32_t MAX_BUNDLE_NAME_LENGTH = 127;
 constexpr int64_t MIN_ASHMEM_DATA_SIZE = 32 * 1024;
@@ -650,6 +651,37 @@ int32_t PasteboardService::PostProcessDelayHtmlEntry(PasteData &data, const AppI
         entry.SetValue(newObject);
     }
     return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+int32_t PasteboardService::GetSdkVersion(uint32_t tokenId)
+{
+    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
+        return 0;
+    }
+    HapTokenInfo hapTokenInfo;
+    auto ret = AccessTokenKit::GetHapTokenInfo(tokenId, hapTokenInfo);
+    if (ret != 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetHapTokenInfo fail, tokenid is %{public}u, ret is %{public}d.",
+            tokenId, ret);
+        return INVALID_VERSION;
+    }
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "ver:%{public}d.", hapTokenInfo.apiVersion);
+    return hapTokenInfo.apiVersion;
+}
+
+bool PasteboardService::IsDataAged(int32_t userId)
+{
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "IsDataAged start");
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return true;
+    }
+    auto it = copyTime_.Find(userId);
+    if (!it.first) {
+        return true;
+    }
+    return false;
 }
 
 int32_t PasteboardService::ShowProgress(const std::string &progressKey, const sptr<IRemoteObject> &observer)

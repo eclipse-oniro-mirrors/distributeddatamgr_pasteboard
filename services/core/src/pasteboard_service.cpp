@@ -597,37 +597,6 @@ int32_t PasteboardService::IsDataValid(PasteData &pasteData, uint32_t tokenId, i
     return static_cast<int32_t>(PasteboardError::E_OK);
 }
 
-int32_t PasteboardService::GetSdkVersion(uint32_t tokenId)
-{
-    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
-        return 0;
-    }
-    HapTokenInfo hapTokenInfo;
-    auto ret = AccessTokenKit::GetHapTokenInfo(tokenId, hapTokenInfo);
-    if (ret != 0) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetHapTokenInfo fail, tokenid is %{public}u, ret is %{public}d.",
-            tokenId, ret);
-        return INVALID_VERSION;
-    }
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "ver:%{public}d.", hapTokenInfo.apiVersion);
-    return hapTokenInfo.apiVersion;
-}
-
-bool PasteboardService::IsDataAged(int32_t userId)
-{
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "IsDataAged start");
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return true;
-    }
-    auto it = copyTime_.Find(userId);
-    if (!it.first) {
-        return true;
-    }
-    return false;
-}
-
 AppInfo PasteboardService::GetAppInfo(uint32_t tokenId, int32_t userId) const
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetAppInfo: tokenId=%{public}u, userId=%{public}d", tokenId, userId);
