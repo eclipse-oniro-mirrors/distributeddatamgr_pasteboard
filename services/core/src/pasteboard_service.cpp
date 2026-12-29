@@ -4910,11 +4910,11 @@ int32_t PasteboardService::GetLocalEntryValue(int32_t userId, PasteData &data, P
     {
         std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
         value.maxDataSize_ = maxLocalCapacity_.load() - data.rawDataSize_;
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(value.maxDataSize_ > 0,
+            static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
+            "no space, dataSize=%{public}" PRId64 ", maxDataSize=%{public}" PRId64, data.rawDataSize_,
+            value.maxDataSize_);
     }
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(value.maxDataSize_ > 0,
-        static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
-        "no space, dataSize=%{public}" PRId64 ", maxDataSize=%{public}" PRId64, data.rawDataSize_,
-        value.maxDataSize_);
     int32_t ret = getter.first->GetRecordValueByType(record.GetRecordId(), value);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
         PASTEBOARD_MODULE_SERVICE, "get local entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);
