@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2026 Huawei Device Co., Ltd.
+ * Copyright (c) 2024 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,12 +26,9 @@ public:
     explicit PasteboardEntryGetterProxy(const sptr<IRemoteObject> &object);
     ~PasteboardEntryGetterProxy() = default;
     int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry& value) override;
-    int32_t GetRecordValueByType(uint32_t recordId, PasteDataEntry& value, int64_t timeoutMs) override;
-    void SetExpectedTokenId(uint32_t tokenId);
 private:
     int32_t MakeRequest(uint32_t recordId, PasteDataEntry& value, MessageParcel& request);
     static inline BrokerDelegator<PasteboardEntryGetterProxy> delegator_;
-    uint32_t expectedTokenId_ = 0;
 };
 } // namespace MiscServices
 } // namespace OHOS

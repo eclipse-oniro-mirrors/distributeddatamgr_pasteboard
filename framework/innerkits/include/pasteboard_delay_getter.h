@@ -1,5 +1,5 @@
 /*
-* Copyright (C) 2024-2026 Huawei Device Co., Ltd.
+* Copyright (C) 2024 Huawei Device Co., Ltd.
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
 * You may obtain a copy of the License at
@@ -27,7 +27,6 @@ public:
         TRANS_HEAD = 0,
         TRANS_GET_PASTE_DATA = TRANS_HEAD,
         TRANS_GET_UNIFIED_DATA,
-        TRANS_GET_PASTE_DATA_ASYNC,
         TRANS_BUTT,
     };
 

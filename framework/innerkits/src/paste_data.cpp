@@ -483,18 +483,6 @@ bool PasteData::IsRemote() const
     return props_.isRemote;
 } // LCOV_EXCL_STOP
 
-void PasteData::ClearRemoteTrustFlags()
-{ // LCOV_EXCL_START
-    props_.isRemote = false;
-    for (auto &record : records_) {
-        if (record == nullptr) {
-            continue;
-        }
-        record->SetGrantUriPermission(false);
-        record->isConvertUriFromRemote = false;
-    }
-} // LCOV_EXCL_STOP
-
 void PasteData::SetBundleInfo(const std::string &bundleName, int32_t appIndex)
 { // LCOV_EXCL_START
     props_.bundleName = bundleName;

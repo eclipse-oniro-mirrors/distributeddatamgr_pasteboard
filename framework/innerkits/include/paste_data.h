@@ -102,7 +102,6 @@ public:
     std::pair<std::string, int32_t> GetOriginAuthority() const;
     void SetRemote(bool isRemote);
     bool IsRemote() const;
-    void ClearRemoteTrustFlags();
     void SetTime(const std::string &time);
     std::string GetTime();
     void SetScreenStatus(ScreenEvent screenStatus);

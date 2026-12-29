@@ -1,6 +1,6 @@
 /*
- *  Copyright (c) 2023-2026 Huawei Device Co., Ltd.
- *  Licensed under the Apache License, Version 2.0 (the "License");
+ * Copyright (c) 2023 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
@@ -64,11 +64,6 @@ enum EntityObserverInterfaceCode {
 
 enum PasteboardEntryGetterInterfaceCode {
     GET_RECORD_VALUE_BY_TYPE = 0,
-    GET_RECORD_VALUE_BY_TYPE_ASYNC,
-};
-
-enum PasteboardGetterResponseInterfaceCode {
-    ON_GETTER_RESPONSE = 0,
 };
 
 enum PasteboardFuseGetterInterfaceCode {

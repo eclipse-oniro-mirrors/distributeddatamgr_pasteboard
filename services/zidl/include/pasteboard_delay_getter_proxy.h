@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2024-2026 Huawei Device Co., Ltd.
+* Copyright (c) 2024 Huawei Device Co., Ltd.
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
 * You may obtain a copy of the License at
@@ -27,10 +27,8 @@ public:
     ~PasteboardDelayGetterProxy() = default;
     void GetPasteData(const std::string &type, PasteData &data) override;
     void GetUnifiedData(const std::string &type, UDMF::UnifiedData &data) override;
-    void SetExpectedTokenId(uint32_t tokenId);
 private:
     static inline BrokerDelegator<PasteboardDelayGetterProxy> delegator_;
-    uint32_t expectedTokenId_ = 0;
 };
 } // namespace MiscServices
 } // namespace OHOS
