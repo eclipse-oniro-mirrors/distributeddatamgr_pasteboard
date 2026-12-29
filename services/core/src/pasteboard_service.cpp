@@ -990,19 +990,17 @@ int32_t PasteboardService::FindRecordEntry(std::shared_ptr<PasteData> data, uint
 int32_t PasteboardService::GetRecordValueByType(const AppInfo &appInfo,
     uint32_t dataId, uint32_t recordId, PasteDataEntry &value)
 {
-    auto tokenId = IPCSkeleton::GetCallingTokenID();
-
     auto [hasData, data] = clips_.Find(appInfo.userId);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasData && data, static_cast<int32_t>(PasteboardError::NO_DATA_ERROR),
         PASTEBOARD_MODULE_SERVICE, "data not find, userId=%{public}d", appInfo.userId);
-    auto validRet = IsDataValid(*data, tokenId, appInfo.userId);
+    auto validRet = IsDataValid(*data, appInfo.tokenId, appInfo.userId);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(validRet == static_cast<int32_t>(PasteboardError::E_OK), validRet,
         PASTEBOARD_MODULE_SERVICE, "paste data is invalid, ret=%{public}d", validRet);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(dataId == data->GetDataId(),
         static_cast<int32_t>(PasteboardError::INVALID_DATA_ID), PASTEBOARD_MODULE_SERVICE,
         "dataId=%{public}u mismatch, local=%{public}u", dataId, data->GetDataId());
 
-    if (IsBlockedBySecurityGuard(*data, tokenId)) {
+    if (IsBlockedBySecurityGuard(*data, appInfo.tokenId)) {
         return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
     }
     std::string utdId = value.GetUtdId();
@@ -1029,7 +1027,7 @@ int32_t PasteboardService::GetRecordValueByType(const AppInfo &appInfo,
         return ProcessDelayHtmlEntry(*data, appInfo, value);
     }
     if (mimeType == MIMETYPE_TEXT_URI) {
-        bool isInvalid = (isRemoteData || tokenId != data->GetTokenId()) &&
+        bool isInvalid = (isRemoteData || appInfo.tokenId != data->GetTokenId()) &&
             PasteboardWebController::GetInstance().RemoveInvalidUri(value);
         PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!isInvalid, static_cast<int32_t>(PasteboardError::INVALID_URI_ERROR),
             PASTEBOARD_MODULE_SERVICE, "uri invalid");

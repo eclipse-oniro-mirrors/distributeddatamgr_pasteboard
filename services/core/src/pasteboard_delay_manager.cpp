@@ -113,7 +113,7 @@ void DelayManager::GetLocalEntryValue(const std::vector<DelayEntryInfo> &delayEn
             if (tmpEntry.maxDataSize_ <= 0) {
                 PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "no space, dataSize=%{public}" PRId64
                     ", maxDataSize=%{public}" PRId64, data.rawDataSize_, tmpEntry.maxDataSize_);
-                continue;
+                break;
             }
         }
         int32_t result = entryGetter->GetRecordValueByType(entryInfo.recordId, tmpEntry);

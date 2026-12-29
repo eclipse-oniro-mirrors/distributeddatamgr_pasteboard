@@ -569,8 +569,8 @@ private:
     std::shared_ptr<ClipPlugin> clipPlugin_ = nullptr;
     std::atomic<uint16_t> sequenceId_ = 0;
     std::atomic<uint32_t> dataId_ = 0;
-    std::atomic<uint32_t> delayTokenId_ = 0;
-    std::atomic<uint32_t> delayDataId_ = 0;
+    uint32_t delayTokenId_ = 0;
+    uint32_t delayDataId_ = 0;
     std::mutex delayDataMutex_;
     static std::mutex historyMutex_;
     std::mutex bundleMutex_;

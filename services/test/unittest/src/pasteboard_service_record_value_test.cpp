@@ -233,8 +233,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetRecordValueByTypeInnerTest002, Tes
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeInnerTest002 start");
     PasteboardService service;
-    service.delayDataId_ = DATA_ID_RANDOM;
-    service.delayTokenId_ = CALLING_TOKEN_RANDOM;
+    service.UpdateDelayDataCaller(DATA_ID_RANDOM, CALLING_TOKEN_RANDOM);
     NiceMock<PasteboardRecordValueMock> mock;
     EXPECT_CALL(mock, GetCallingTokenID()).WillRepeatedly(Return(CALLING_TOKEN_RANDOM));
     EXPECT_CALL(mock, GetCallingPid()).WillRepeatedly(Return(getpid()));
@@ -338,8 +337,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetRecordValueByTypeInnerTest004, Tes
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeInnerTest004 start");
     PasteboardService service;
-    service.delayDataId_ = DATA_ID_RANDOM;
-    service.delayTokenId_ = CALLING_TOKEN_RANDOM + 1;
+    service.UpdateDelayDataCaller(DATA_ID_RANDOM, CALLING_TOKEN_RANDOM + 1);
     NiceMock<PasteboardRecordValueMock> mock;
     EXPECT_CALL(mock, GetCallingTokenID()).WillRepeatedly(Return(CALLING_TOKEN_RANDOM));
     EXPECT_CALL(mock, GetCallingPid()).WillRepeatedly(Return(getpid()));
@@ -398,8 +396,7 @@ HWTEST_F(PasteboardServiceRecordValueTest, GetRecordValueByTypeTest002, TestSize
 {
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetRecordValueByTypeTest002 start");
     PasteboardService service;
-    service.delayDataId_ = DATA_ID_RANDOM;
-    service.delayTokenId_ = CALLING_TOKEN_RANDOM;
+    service.UpdateDelayDataCaller(DATA_ID_RANDOM, CALLING_TOKEN_RANDOM);
     NiceMock<PasteboardRecordValueMock> mock;
     EXPECT_CALL(mock, GetCallingTokenID()).WillRepeatedly(Return(CALLING_TOKEN_RANDOM));
     EXPECT_CALL(mock, GetCallingPid()).WillRepeatedly(Return(getpid()));
