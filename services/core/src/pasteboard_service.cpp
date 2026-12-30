@@ -88,15 +88,17 @@ namespace {
 constexpr int32_t COMMON_USERID = 0;
 constexpr int32_t INIT_INTERVAL = 10000L;
 constexpr uint32_t MAX_IPC_THREAD_NUM = 32;
-constexpr const char *PASTEBOARD_SERVICE_SA_NAME = "pasteboard_service";
 constexpr const char *PASTEBOARD_SERVICE_NAME = "PasteboardService";
+constexpr const char *NLU_SO_PATH = "libai_nlu_innerapi.z.so";
+constexpr const char *SSL_SO_PATH = "libcrypto_openssl.z.so";
+constexpr const char *GET_PASTE_DATA_PROCESSOR = "GetPasteDataProcessor";
+constexpr const char *FAIL_TO_GET_TIME_STAMP = "FAIL_TO_GET_TIME_STAMP";
 constexpr const char *SECURE_PASTE_PERMISSION = "ohos.permission.SECURE_PASTE";
 constexpr const char *READ_PASTEBOARD_PERMISSION = "ohos.permission.READ_PASTEBOARD";
 constexpr const char *TRANSMIT_CONTROL_PROP_KEY = "persist.distributed_scene.datafiles_trans_ctrl";
 constexpr const char *MANAGE_PASTEBOARD_APP_SHARE_OPTION_PERMISSION =
     "ohos.permission.MANAGE_PASTEBOARD_APP_SHARE_OPTION";
 constexpr const char *NETWORK_DEV_NUM = "NETWORK_DEV_NUM";
-constexpr const char *COVER_DELAY_DATA = "COVER_DELAY_DATA";
 constexpr const char *UE_COPY = "DISTRIBUTED_PASTEBOARD_COPY";
 constexpr int32_t INVALID_VERSION = -1;
 constexpr int32_t WIFI_DISABLED = 1;
@@ -104,14 +106,14 @@ constexpr int32_t ADD_PERMISSION_CHECK_SDK_VERSION = 12;
 constexpr int32_t CTRLV_EVENT_SIZE = 2;
 constexpr int32_t CONTROL_TYPE_ALLOW_SEND_RECEIVE = 1;
 constexpr uint32_t EVENT_TIME_OUT = 2000;
+constexpr uint32_t MAX_RECOGNITION_LENGTH = 1000;
 constexpr uint64_t SYSTEM_APP_MASK = (static_cast<uint64_t>(1) << 32);
+constexpr uint32_t MAX_BUNDLE_NAME_LENGTH = 127;
 constexpr int64_t MIN_ASHMEM_DATA_SIZE = 32 * 1024;
 constexpr int32_t E_OK_OPERATION = 0;
 constexpr int32_t SET_VALUE_SUCCESS = 1;
 constexpr float RECALCULATE_DATA_SIZE = 0.9;
 constexpr uint16_t MAX_TRANSFER_SIZE = 1300;
-constexpr const char *FUSE_URI_SCHEME = "file";
-constexpr const char *FUSE_URI_PATH = "/data/service/el2/clipboard_fuse/files";
 
 const bool G_REGISTER_RESULT = SystemAbility::MakeAndRegisterAbility(new PasteboardService());
 } // namespace
@@ -521,6 +523,555 @@ void PasteboardService::InitServiceHandler()
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "InitServiceHandler Succeeded.");
 }
 
+int32_t PasteboardService::Clear(int32_t userId)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "enter, clips_.Size=%{public}zu", clips_.Size());
+    if (IsValidUserId(userId)) {
+        AppInfo appInfo;
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
+            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
+            "check failed, userId=%{public}d", userId);
+        return ClearInner(appInfo);
+    }
+    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
+    if (appInfo.userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
+    }
+    return ClearInner(appInfo);
+}
+
+int32_t PasteboardService::ClearInner(const AppInfo &appInfo)
+{
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearInner: userId=%{public}d, bundleName=%{public}s",
+        appInfo.userId, appInfo.bundleName.c_str());
+    RADAR_REPORT(DFX_CLEAR_PASTEBOARD, DFX_MANUAL_CLEAR, DFX_SUCCESS);
+    auto [hasData, data] = clips_.Find(appInfo.userId);
+    if (hasData) {
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearInner: found data for userId=%{public}d, erasing",
+            appInfo.userId);
+        clips_.Erase(appInfo.userId);
+        delayDataId_ = 0;
+        delayTokenId_ = 0;
+        std::lock_guard<std::mutex> lck(hintMutex_);
+        auto hintItem = hints_.find(appInfo.userId);
+        if (hintItem != hints_.end()) {
+            hints_.erase(hintItem);
+        }
+    }
+    RemovePasteData(appInfo.userId);
+    CleanDistributedData(appInfo.userId);
+    if (hasData) {
+        std::string bundleName = appInfo.bundleName;
+        NotifyObservers(bundleName, appInfo.userId, PasteboardEventStatus::PASTEBOARD_CLEAR);
+    }
+    if (!HasActivePasteboardWork()) {
+        CancelCriticalTimer();
+    }
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearInner leave: clips_.Size=%{public}zu, userId=%{public}d",
+        clips_.Size(), appInfo.userId);
+    return ERR_OK;
+}
+
+int32_t PasteboardService::GetChangeCount(uint32_t &changeCount)
+{
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    auto appInfo = GetAppInfo(tokenId);
+    changeCount = 0;
+    clipChangeCount_.ComputeIfPresent(appInfo.userId, [&changeCount](auto, auto &value) {
+        changeCount = value;
+        PASTEBOARD_HILOGI(
+            PASTEBOARD_MODULE_SERVICE, "Find changeCount succeed, changeCount is %{public}u", changeCount);
+        return true;
+    });
+    return ERR_OK;
+}
+
+void PasteboardService::IncreaseChangeCount(int32_t userId)
+{
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "IncreaseChangeCount start!");
+    clipChangeCount_.Compute(userId, [](auto userId, uint32_t &changeCount) {
+        changeCount = (changeCount == UINT32_MAX) ? 0 : changeCount + 1;
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "userId=%{public}d, changeCount=%{public}u", userId, changeCount);
+        return true;
+    });
+}
+
+void PasteboardService::NotifyEntityObservers(std::string &entity, EntityType entityType, uint32_t dataLength)
+{
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "entityType=%{public}u, dataLength=%{public}u",
+        static_cast<uint32_t>(entityType), dataLength);
+    entityObserverMap_.ForEach([this, &entity, entityType, dataLength](const auto &key, auto &value) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "pid=%{public}u, listSize=%{public}zu", key, value.size());
+        for (auto entityObserver : value) {
+            if (entityType == entityObserver.entityType && dataLength <= entityObserver.expectedDataLength &&
+                VerifyPermission(entityObserver.tokenId)) {
+                entityObserver.observer->OnRecognitionEvent(entityType, entity);
+            }
+        }
+        return false;
+    });
+}
+
+int32_t PasteboardService::GetAllEntryPlainText(uint32_t dataId, uint32_t recordId,
+    std::vector<std::shared_ptr<PasteDataEntry>> &entries, std::string &primaryText)
+{
+    for (auto &entry : entries) {
+        if (primaryText.size() > MAX_RECOGNITION_LENGTH) {
+            return static_cast<int32_t>(PasteboardError::EXCEEDING_LIMIT_EXCEPTION);
+        }
+        int32_t result = static_cast<int32_t>(PasteboardError::E_OK);
+        if (entry->GetMimeType() == MIMETYPE_TEXT_PLAIN && !entry->HasContentByMimeType(MIMETYPE_TEXT_PLAIN)) {
+            result = GetRecordValueByType(dataId, recordId, *entry);
+        }
+        if (result != static_cast<int32_t>(PasteboardError::E_OK)) {
+            continue;
+        }
+        std::shared_ptr<std::string> plainTextPtr = entry->ConvertToPlainText();
+        if (plainTextPtr != nullptr) {
+            primaryText += *plainTextPtr;
+        }
+    }
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "GetAllEntryPlainText finished");
+    return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+std::string PasteboardService::GetAllPrimaryText(const PasteData &pasteData)
+{
+    std::string primaryText = "";
+    std::vector<std::shared_ptr<PasteDataRecord>> records = pasteData.AllRecords();
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "size of records=%{public}zu", records.size());
+    for (const auto &record : records) {
+        if (primaryText.size() > MAX_RECOGNITION_LENGTH) {
+            primaryText = "";
+            break;
+        }
+        std::shared_ptr<std::string> plainTextPtr = record->GetPlainTextV0();
+        if (plainTextPtr != nullptr) {
+            primaryText += *plainTextPtr;
+            PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "primaryText in record");
+            continue;
+        }
+        auto dataId = pasteData.GetDataId();
+        auto recordId = record->GetRecordId();
+        std::vector<std::shared_ptr<PasteDataEntry>> entries = record->GetEntries();
+        int32_t result = GetAllEntryPlainText(dataId, recordId, entries, primaryText);
+        if (result != static_cast<int32_t>(PasteboardError::E_OK)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "primaryText exceeded size, result=%{public}d", result);
+            primaryText = "";
+            break;
+        }
+    }
+    return primaryText;
+}
+
+int32_t PasteboardService::ExtractEntity(const std::string &entity, std::string &location)
+{
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!entity.empty(),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "entity empty");
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(nlohmann::json::accept(entity),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "entity invalid");
+    nlohmann::json entityJson = nlohmann::json::parse(entity);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!entityJson.is_discarded(),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "parse entity to json failed");
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(entityJson.contains("code") && entityJson["code"].is_number(),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "entity find code failed");
+    int code = entityJson["code"].get<int>();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(
+        code == 0, static_cast<int32_t>(code), PASTEBOARD_MODULE_SERVICE, "failed to get entity");
+    if (entityJson.contains("entity") && entityJson["entity"].contains("location") &&
+        entityJson["entity"]["location"].is_array()) {
+        nlohmann::json locationJson = entityJson["entity"]["location"].get<nlohmann::json>();
+        location = locationJson.dump();
+        PASTEBOARD_HILOGI(
+            PASTEBOARD_MODULE_SERVICE, "location dump finished, location size=%{public}zu", location.size());
+        return static_cast<int32_t>(PasteboardError::E_OK);
+    }
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "PasteData did not contain entity");
+    return static_cast<int32_t>(PasteboardError::NO_DATA_ERROR);
+}
+
+void PasteboardService::OnRecognizePasteData(const std::string &primaryText)
+{
+    PasteBoardCommonUtils::SetTaskName("PasteDataRecognize");
+    std::lock_guard lock(entityRecognizeMutex_);
+    auto nulHandle = dlopen(NLU_SO_PATH, RTLD_NOW);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(nulHandle != nullptr, PASTEBOARD_MODULE_SERVICE, "Can not get AIEngine handle");
+    std::unique_ptr<void, decltype(&dlclose)> nulGuard(nulHandle, dlclose);
+
+    auto sslHandle = dlopen(SSL_SO_PATH, RTLD_NOW);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(sslHandle != nullptr, PASTEBOARD_MODULE_SERVICE, "Can not get SSL handle");
+    std::unique_ptr<void, decltype(&dlclose)> sslGuard(sslHandle, dlclose);
+
+    auto cleanSSL = reinterpret_cast<GetProcessorFunc>(dlsym(sslHandle, "OPENSSL_cleanup"));
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(cleanSSL != nullptr, PASTEBOARD_MODULE_SERVICE, "Can not get cleanSSL");
+
+    OnRecognizePasteDataInner(primaryText, nulHandle);
+    cleanSSL();
+}
+
+void PasteboardService::OnRecognizePasteDataInner(const std::string &primaryText, void *nulHandle)
+{
+    GetProcessorFunc GetProcessor = reinterpret_cast<GetProcessorFunc>(dlsym(nulHandle, GET_PASTE_DATA_PROCESSOR));
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(GetProcessor != nullptr, PASTEBOARD_MODULE_SERVICE, "Can not get ProcessorFunc");
+
+    IPasteDataProcessor &processor = GetProcessor();
+    std::string entity = "";
+    int32_t result = processor.Process(primaryText, entity);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(
+        result == ERR_OK, PASTEBOARD_MODULE_SERVICE, "AI Process failed, result=%{public}d", result);
+
+    std::string location = "";
+    int32_t ret = ExtractEntity(entity, location);
+    PASTEBOARD_CHECK_AND_RETURN_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK),
+        PASTEBOARD_MODULE_SERVICE, "ExtractEntity failed, ret=%{public}d", ret);
+
+    NotifyEntityObservers(location, EntityType::ADDRESS, static_cast<uint32_t>(primaryText.size()));
+}
+
+void PasteboardService::RecognizePasteData(PasteData &pasteData)
+{
+    if (pasteData.GetShareOption() == ShareOption::InApp) {
+        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "shareOption is InApp, recognition not allowed");
+        return;
+    }
+    std::string primaryText = GetAllPrimaryText(pasteData);
+    if (primaryText.empty()) {
+        return;
+    }
+    FFRTTask task = [this, primaryText]() {
+        std::thread thread([=]() {
+            PASTEBOARD_CHECK_AND_RETURN_LOGE(PasteboardService::state_ == ServiceRunningState::STATE_RUNNING,
+                PASTEBOARD_MODULE_SERVICE, "PasteboardService is not running.");
+            OnRecognizePasteData(primaryText);
+        });
+        PasteBoardCommonUtils::SetThreadTaskName(thread, "RecognizePaste");
+        thread.detach();
+    };
+    FFRTUtils::SubmitTask(task);
+}
+
+int32_t PasteboardService::SubscribeEntityObserver(
+    EntityType entityType, uint32_t expectedDataLength, const sptr<IEntityRecognitionObserver> &observer)
+{
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(static_cast<uint32_t>(entityType) < static_cast<uint32_t>(EntityType::MAX),
+        static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "Failed to read entityType data");
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(
+        observer != nullptr, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "Failed to read observer data");
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE,
+        "start, type=%{public}u, len=%{public}u", static_cast<uint32_t>(entityType), expectedDataLength);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(expectedDataLength <= MAX_RECOGNITION_LENGTH,
+        static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "expected data length exceeds limitation");
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(VerifyPermission(tokenId),
+        static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "check permission failed");
+    auto callingPid = IPCSkeleton::GetCallingPid();
+    bool overLimit = false;
+    entityObserverMap_.Compute(
+        callingPid, [entityType, expectedDataLength, tokenId, &observer, &overLimit](const auto &, auto &observerList) {
+            auto it = std::find_if(observerList.begin(), observerList.end(),
+                [entityType, expectedDataLength](const EntityObserverInfo &observer) {
+                    return observer.entityType == entityType && observer.expectedDataLength == expectedDataLength;
+                });
+            if (it != observerList.end()) {
+                it->tokenId = tokenId;
+                it->observer = observer;
+                return true;
+            }
+            if (observerList.size() >= MAX_ENTITY_OBSERVER_COUNT) {
+                overLimit = true;
+                return true;
+            }
+            observerList.emplace_back(entityType, expectedDataLength, tokenId, observer);
+            return true;
+        });
+    if (overLimit) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "entity observer count over limit");
+        return static_cast<int32_t>(PasteboardError::EXCEEDING_LIMIT_EXCEPTION);
+    }
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "subscribe entityObserver finished");
+    return ERR_OK;
+}
+
+int32_t PasteboardService::UnsubscribeEntityObserver(
+    EntityType entityType, uint32_t expectedDataLength, const sptr<IEntityRecognitionObserver> &observer)
+{
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(static_cast<uint32_t>(entityType) < static_cast<uint32_t>(EntityType::MAX),
+        static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "Failed to read entityType data");
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(
+        observer != nullptr, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "Failed to read observer data");
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(expectedDataLength <= MAX_RECOGNITION_LENGTH,
+        static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE,
+        "expected data length exceeds limitation");
+    auto callingPid = IPCSkeleton::GetCallingPid();
+    auto result =
+        entityObserverMap_.ComputeIfPresent(callingPid, [entityType, expectedDataLength](auto, auto &observerList) {
+            auto it = std::find_if(observerList.begin(), observerList.end(),
+                [entityType, expectedDataLength](const EntityObserverInfo &observer) {
+                    return observer.entityType == entityType && observer.expectedDataLength == expectedDataLength;
+                });
+            if (it == observerList.end()) {
+                PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
+                    "Failed to unsubscribe, observer not found, type is %{public}u, length is %{public}u.",
+                    static_cast<uint32_t>(entityType), expectedDataLength);
+                return true;
+            }
+            observerList.erase(it);
+            if (observerList.empty()) {
+                return false;
+            }
+            return true;
+        });
+    return ERR_OK;
+}
+
+void PasteboardService::UnsubscribeAllEntityObserver()
+{
+    entityObserverMap_.Clear();
+}
+
+int32_t PasteboardService::GetRecordValueByType(int32_t userId, uint32_t dataId, uint32_t recordId,
+    int64_t &rawDataSize, std::vector<uint8_t> &buffer, int &fd)
+{
+    if (IsValidUserId(userId)) {
+        AppInfo appInfo;
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
+            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
+            "check failed, userId=%{public}d", userId);
+        return GetRecordValueByTypeInner(appInfo, dataId, recordId, rawDataSize, buffer, fd);
+    }
+    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
+    return GetRecordValueByTypeInner(appInfo, dataId, recordId, rawDataSize, buffer, fd);
+}
+
+int32_t PasteboardService::GetRecordValueByTypeInner(const AppInfo &appInfo, uint32_t dataId,
+    uint32_t recordId, int64_t &rawDataSize, std::vector<uint8_t> &buffer, int &fd)
+{
+    MessageParcelWarp messageReply;
+    if (rawDataSize <= 0 || rawDataSize > messageReply.GetRawDataSize()) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid raw data size:%{public}" PRId64, rawDataSize);
+        return static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR);
+    }
+    bool ret = false;
+    PasteDataEntry entryValue;
+    if (rawDataSize > MIN_ASHMEM_DATA_SIZE) {
+        auto actualSize = AshmemGetSize(fd);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(actualSize >= 0 && rawDataSize <= actualSize,
+            static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE), PASTEBOARD_MODULE_SERVICE,
+            "rawDataSize invalid, actualSize=%{public}d, rawDataSize:%{public}" PRId64, actualSize, rawDataSize);
+        void *ptr = ::mmap(nullptr, rawDataSize, PROT_READ, MAP_SHARED, fd, 0);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ptr != MAP_FAILED,
+            static_cast<int32_t>(PasteboardError::DESERIALIZATION_ERROR),
+            PASTEBOARD_MODULE_SERVICE, "mmap failed, fd:%{public}d size:%{public}" PRId64, fd, rawDataSize);
+        const uint8_t *rawData = reinterpret_cast<const uint8_t *>(ptr);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(rawData != nullptr,
+            static_cast<int32_t>(PasteboardError::DESERIALIZATION_ERROR),
+            PASTEBOARD_MODULE_SERVICE, "Failed to get raw data, size=%{public}" PRId64, rawDataSize);
+        std::vector<uint8_t> pasteDataTlv(rawData, rawData + rawDataSize);
+        ret = entryValue.Decode(pasteDataTlv);
+        ::munmap(ptr, rawDataSize);
+    } else {
+        ret = entryValue.Decode(buffer);
+    }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret, static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "fail to decode paste data entry");
+    auto result = GetRecordValueByType(appInfo, dataId, recordId, entryValue);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(result == static_cast<int32_t>(PasteboardError::E_OK), result,
+        PASTEBOARD_MODULE_SERVICE, "get record value failed, type=%{public}s, ret=%{public}d",
+        entryValue.GetUtdId().c_str(), result);
+    rawDataSize = 0;
+    std::vector<uint8_t>().swap(buffer);
+    fd = -1;
+    return GetRecordValueByType(rawDataSize, buffer, fd, entryValue);
+}
+
+int32_t PasteboardService::GetRecordValueByType(int64_t &rawDataSize,
+    std::vector<uint8_t> &buffer, int32_t &fd, const PasteDataEntry &entryValue)
+{
+    std::vector<uint8_t> entryValueTLV(0);
+    bool ret = entryValue.Encode(entryValueTLV);
+    if (!ret) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "fail encode entry value");
+        return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
+    }
+    rawDataSize = static_cast<int64_t>(entryValueTLV.size());
+    if (rawDataSize > MIN_ASHMEM_DATA_SIZE) {
+        if (!WriteRawData(entryValueTLV.data(), rawDataSize, fd)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Failed to WriteRawData");
+            return static_cast<int32_t>(PasteboardError::SERIALIZATION_ERROR);
+        }
+        std::vector<uint8_t>().swap(entryValueTLV);
+    } else {
+        fd = AshmemCreate("PasteboardTmpAshmem", 1);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(fd >= 0,
+            static_cast<int32_t>(PasteboardError::SERIALIZATION_ERROR),
+            PASTEBOARD_MODULE_SERVICE, "ashmem create failed");
+        fdsan_exchange_owner_tag(fd, 0, PASTEBOARD_FD_TAG);
+        buffer = std::move(entryValueTLV);
+    }
+
+    return ERR_OK;
+}
+
+int32_t PasteboardService::GetRecordValueByType(uint32_t dataId, uint32_t recordId, PasteDataEntry &value)
+{
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE((dataId == delayDataId_ && tokenId == delayTokenId_) ||
+        VerifyPermission(tokenId), static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "check permission failed, calling pid is %{public}d", IPCSkeleton::GetCallingPid());
+
+    auto appInfo = GetAppInfo(tokenId);
+    return GetRecordValueByType(appInfo, dataId, recordId, value);
+}
+
+int32_t PasteboardService::FindRecordEntry(std::shared_ptr<PasteData> data, uint32_t recordId,
+    const std::string &utdId, std::shared_ptr<PasteDataRecord> &record,
+    std::shared_ptr<PasteDataEntry> &entry, bool &isRemoteData)
+{
+    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+    record = data->GetRecordById(recordId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(record != nullptr, static_cast<int32_t>(PasteboardError::INVALID_RECORD_ID),
+        PASTEBOARD_MODULE_SERVICE, "recordId=%{public}u invalid, max=%{public}zu", recordId, data->GetRecordCount());
+
+    entry = record->GetEntry(utdId);
+    isRemoteData = data->IsRemote();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(entry != nullptr, static_cast<int32_t>(PasteboardError::INVALID_MIMETYPE),
+        PASTEBOARD_MODULE_SERVICE, "entry is null, recordId=%{public}u, type=%{public}s", recordId, utdId.c_str());
+    return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+int32_t PasteboardService::GetRecordValueByType(const AppInfo &appInfo,
+    uint32_t dataId, uint32_t recordId, PasteDataEntry &value)
+{
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    auto callPid = IPCSkeleton::GetCallingPid();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE((dataId == delayDataId_ && tokenId == delayTokenId_) ||
+        VerifyPermission(tokenId), static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "check permission failed, calling pid is %{public}d", callPid);
+
+    auto [hasData, data] = clips_.Find(appInfo.userId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasData && data, static_cast<int32_t>(PasteboardError::NO_DATA_ERROR),
+        PASTEBOARD_MODULE_SERVICE, "data not find, userId=%{public}d", appInfo.userId);
+    auto validRet = IsDataValid(*data, tokenId, appInfo.userId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(validRet == static_cast<int32_t>(PasteboardError::E_OK), validRet,
+        PASTEBOARD_MODULE_SERVICE, "paste data is invalid, ret=%{public}d", validRet);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(dataId == data->GetDataId(),
+        static_cast<int32_t>(PasteboardError::INVALID_DATA_ID), PASTEBOARD_MODULE_SERVICE,
+        "dataId=%{public}u mismatch, local=%{public}u", dataId, data->GetDataId());
+
+    if (IsBlockedBySecurityGuard(*data, tokenId)) {
+        return static_cast<int32_t>(PasteboardError::PERMISSION_VERIFICATION_ERROR);
+    }
+    std::string utdId = value.GetUtdId();
+    std::shared_ptr<PasteDataRecord> record;
+    std::shared_ptr<PasteDataEntry> entry;
+    bool isRemoteData = false;
+    auto findRet = FindRecordEntry(data, recordId, utdId, record, entry, isRemoteData);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(findRet == static_cast<int32_t>(PasteboardError::E_OK), findRet,
+        PASTEBOARD_MODULE_SERVICE, "find record entry failed");
+
+    if (isRemoteData && !entry->HasContent(utdId)) {
+        int32_t ret = GetRemoteEntryValue(appInfo, *data, *record, value);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
+            PASTEBOARD_MODULE_SERVICE, "get remote entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);
+        return static_cast<int32_t>(PasteboardError::E_OK);
+    }
+
+    int32_t ret = GetLocalEntryValue(appInfo.userId, *data, *record, value);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
+        PASTEBOARD_MODULE_SERVICE, "get local entry failed, type=%{public}s, ret=%{public}d", utdId.c_str(), ret);
+
+    std::string mimeType = value.GetMimeType();
+    if (mimeType == MIMETYPE_TEXT_HTML) {
+        return ProcessDelayHtmlEntry(*data, appInfo, value);
+    }
+    if (mimeType == MIMETYPE_TEXT_URI) {
+        bool isInvalid = (isRemoteData || tokenId != data->GetTokenId()) &&
+            PasteboardWebController::GetInstance().RemoveInvalidUri(value);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!isInvalid, static_cast<int32_t>(PasteboardError::INVALID_URI_ERROR),
+            PASTEBOARD_MODULE_SERVICE, "uri invalid");
+        std::map<uint32_t, std::vector<Uri>> grantUris = CheckUriPermission(
+            *data, std::make_pair(appInfo.bundleName, appInfo.appIndex));
+    return GrantUriPermission(grantUris, appInfo.tokenId, isRemoteData);
+    }
+    return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+int32_t PasteboardService::ProcessDelayHtmlEntry(PasteData &data, const AppInfo &targetAppInfo,
+    PasteDataEntry &entry)
+{
+    const auto &targetBundle = targetAppInfo.bundleName;
+    const auto &appIndex = targetAppInfo.appIndex;
+    {
+        std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+        std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
+        if (!PasteboardWebController::GetInstance().SplitWebviewPasteData(data, bundleIndex, targetAppInfo.userId)) {
+            return static_cast<int32_t>(PasteboardError::E_OK);
+        }
+        PasteboardWebController::GetInstance().SetWebviewPasteData(data, bundleIndex);
+        PasteboardWebController::GetInstance().CheckAppUriPermission(data);
+    }
+
+    PasteData tmp;
+    bool isRemoteData = data.IsRemote();
+    std::shared_ptr<std::string> html = entry.ConvertToHtml();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(html != nullptr, static_cast<int32_t>(PasteboardError::GET_ENTRY_VALUE_FAILED),
+        PASTEBOARD_MODULE_SERVICE, "convert to html failed");
+
+    tmp.AddHtmlRecord(*html);
+    tmp.SetOriginAuthority(data.GetOriginAuthority());
+    tmp.SetTokenId(data.GetTokenId());
+    tmp.SetRemote(isRemoteData);
+    SetLocalPasteFlag(tmp.IsRemote(), targetAppInfo.tokenId, tmp);
+    std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
+    PasteboardWebController::GetInstance().SplitWebviewPasteData(tmp, bundleIndex, targetAppInfo.userId);
+    PasteboardWebController::GetInstance().SetWebviewPasteData(tmp, bundleIndex);
+    PasteboardWebController::GetInstance().CheckAppUriPermission(tmp);
+
+    std::map<uint32_t, std::vector<Uri>> grantUris = CheckUriPermission(tmp, std::make_pair(targetBundle, appIndex));
+    int32_t ret = GrantUriPermission(grantUris, targetAppInfo.tokenId, isRemoteData);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
+        PASTEBOARD_MODULE_SERVICE, "grant to %{public}s:%{public}d failed, ret=%{public}d", targetBundle.c_str(),
+        appIndex, ret);
+
+    return PostProcessDelayHtmlEntry(tmp, targetAppInfo, entry);
+}
+
+int32_t PasteboardService::PostProcessDelayHtmlEntry(PasteData &data, const AppInfo &targetAppInfo,
+    PasteDataEntry &entry)
+{
+    PasteboardWebController::GetInstance().RetainUri(data);
+    PasteboardWebController::GetInstance().RemoveInvalidUri(data);
+    PasteboardWebController::GetInstance().RebuildWebviewPasteData(data, targetAppInfo.bundleName,
+        targetAppInfo.appIndex);
+
+    std::shared_ptr<std::string> html = data.GetPrimaryHtml();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(html != nullptr, static_cast<int32_t>(PasteboardError::REBUILD_HTML_FAILED),
+        PASTEBOARD_MODULE_SERVICE, "rebuild html failed");
+
+    auto entryValue = entry.GetValue();
+    if (std::holds_alternative<std::string>(entryValue)) {
+        entry.SetValue(*html);
+    } else if (std::holds_alternative<std::shared_ptr<Object>>(entryValue)) {
+        auto object = std::get<std::shared_ptr<Object>>(entryValue);
+        auto newObject = std::make_shared<Object>();
+        newObject->value_ = object->value_;
+        newObject->value_[UDMF::HTML_CONTENT] = *html;
+        entry.SetValue(newObject);
+    }
+    return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
 bool PasteboardService::VerifyPermission(uint32_t tokenId)
 {
     auto version = GetSdkVersion(tokenId);
@@ -595,6 +1146,37 @@ int32_t PasteboardService::IsDataValid(PasteData &pasteData, uint32_t tokenId, i
         }
     }
     return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+int32_t PasteboardService::GetSdkVersion(uint32_t tokenId)
+{
+    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
+        return 0;
+    }
+    HapTokenInfo hapTokenInfo;
+    auto ret = AccessTokenKit::GetHapTokenInfo(tokenId, hapTokenInfo);
+    if (ret != 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "GetHapTokenInfo fail, tokenid is %{public}u, ret is %{public}d.",
+            tokenId, ret);
+        return INVALID_VERSION;
+    }
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "ver:%{public}d.", hapTokenInfo.apiVersion);
+    return hapTokenInfo.apiVersion;
+}
+
+bool PasteboardService::IsDataAged(int32_t userId)
+{
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "IsDataAged start");
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return true;
+    }
+    auto it = copyTime_.Find(userId);
+    if (!it.first) {
+        return true;
+    }
+    return false;
 }
 
 AppInfo PasteboardService::GetAppInfo(uint32_t tokenId, int32_t userId) const
@@ -719,6 +1301,185 @@ bool PasteboardService::RemoteDataTaskManager::HasRunningTask()
         }
     }
     return false;
+}
+
+void PasteboardService::GetDelayPasteData(int32_t userId, PasteData &data)
+{
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "get delay data start");
+    sptr<IPasteboardDelayGetter> delayGetter;
+    sptr<DelayGetterDeathRecipient> deathRecipient;
+    bool hasGetter = delayGetters_.ComputeIfPresent(userId,
+        [&delayGetter, &deathRecipient](auto, auto &value) {
+            delayGetter = value.first;
+            deathRecipient = value.second;
+            return false;
+        });
+    if (!hasGetter) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "delay getter not found, userId=%{public}d", userId);
+        return;
+    }
+    PasteData delayData;
+    if (delayGetter != nullptr) {
+        delayGetter->GetPasteData("", delayData);
+    }
+    if (deathRecipient != nullptr && delayGetter != nullptr) {
+        delayGetter->AsObject()->RemoveDeathRecipient(deathRecipient);
+    }
+    delayData.SetDelayData(false);
+    delayData.SetBundleInfo(data.GetBundleName(), data.GetAppIndex());
+    delayData.SetOriginAuthority(data.GetOriginAuthority());
+    delayData.SetTime(data.GetTime());
+    delayData.SetTokenId(data.GetTokenId());
+    std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
+    PasteboardWebController::GetInstance().SplitWebviewPasteData(delayData, bundleIndex, userId);
+    PasteboardWebController::GetInstance().SetWebviewPasteData(delayData, bundleIndex);
+    PasteboardWebController::GetInstance().CheckAppUriPermission(delayData);
+    data = delayData;
+}
+
+int32_t PasteboardService::GetDelayPasteRecord(int32_t userId, PasteData &data)
+{
+    auto [hasGetter, getter] = entryGetters_.Find(userId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(hasGetter && getter.first,
+        static_cast<int32_t>(PasteboardError::NO_DELAY_GETTER), PASTEBOARD_MODULE_SERVICE,
+        "entry getter not find, userId=%{public}d, dataId=%{public}u", userId, data.GetDataId());
+
+    std::vector<DelayEntryInfo> delayEntryInfos;
+    {
+        std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+        delayEntryInfos = DelayManager::GetPrimaryDelayEntryInfo(data);
+    }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(!delayEntryInfos.empty(), static_cast<int32_t>(PasteboardError::E_OK),
+        PASTEBOARD_MODULE_SERVICE, "no delay entry");
+    DelayManager::GetLocalEntryValue(delayEntryInfos, getter.first, data);
+    {
+        std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+        std::string bundleIndex = PasteBoardCommon::GetDirByAuthority(data.GetOriginAuthority());
+        PasteboardWebController::GetInstance().SplitWebviewPasteData(data, bundleIndex, userId);
+        PasteboardWebController::GetInstance().SetWebviewPasteData(data, bundleIndex);
+        PasteboardWebController::GetInstance().CheckAppUriPermission(data);
+    }
+    return static_cast<int32_t>(PasteboardError::E_OK);
+}
+
+int32_t PasteboardService::HasPasteData(bool &funcResult)
+{
+    funcResult = HasPasteData();
+    return ERR_OK;
+}
+
+bool PasteboardService::HasPasteData()
+{
+    auto userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
+    if (userId == ERROR_USERID) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
+        return false;
+    }
+
+    if (GetScreenStatus(userId) == ScreenEvent::ScreenUnlocked) {
+        auto [distRet, distEvt] = GetValidDistributeEvent(userId);
+        if (distRet == static_cast<int32_t>(PasteboardError::E_OK)) {
+            return true;
+        }
+    }
+
+    auto it = clips_.Find(userId);
+    if (it.first && (it.second != nullptr)) {
+        auto tokenId = IPCSkeleton::GetCallingTokenID();
+        auto ret = IsDataValid(*(it.second), tokenId, userId);
+        if (ret != static_cast<int32_t>(PasteboardError::E_OK)) {
+            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+                "pasteData is invalid, tokenId: %{public}d, userId: %{public}d,"
+                "ret is %{public}d", tokenId, userId, ret);
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool PasteboardService::HasRemoteUri(std::shared_ptr<PasteData> data)
+{
+    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+    for (const auto &record : data->AllRecords()) {
+        if (record == nullptr) {
+            continue;
+        }
+        auto recordTypes = record->GetMimeTypes();
+        if (recordTypes.find(MIMETYPE_TEXT_URI) == recordTypes.end()) {
+            continue;
+        }
+        auto convertUri = record->GetConvertUri();
+        if (!convertUri.empty() && convertUri.find(PasteboardImgExtractor::FILE_SCHEME_PREFIX) == 0 &&
+            convertUri.find("networkid=") != std::string::npos) {
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "record has convert uri");
+            return true;
+        }
+        auto entry = record->GetEntryByMimeType(MIMETYPE_TEXT_URI);
+        if (entry == nullptr) {
+            continue;
+        }
+        if (!entry->HasContentByMimeType(MIMETYPE_TEXT_URI)) {
+            PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "uri is delay, has no content");
+            return true;
+        }
+        auto uri = entry->ConvertToUri();
+        if (uri == nullptr) {
+            continue;
+        }
+        auto uriStr = uri->ToString();
+        if (!uriStr.empty() && uriStr.find(PasteboardImgExtractor::FILE_SCHEME_PREFIX) == 0 &&
+            uriStr.find("networkid=") != std::string::npos) {
+            PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "has remote uri");
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t PasteboardService::HasRemoteData(bool &funcResult)
+{
+    funcResult = HasRemoteData();
+    return ERR_OK;
+}
+
+bool PasteboardService::HasRemoteData()
+{
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    auto appInfo = GetAppInfo(tokenId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(GetScreenStatus(appInfo.userId) == ScreenEvent::ScreenUnlocked, false,
+        PASTEBOARD_MODULE_SERVICE, "screen is locked.");
+    auto [distRet, distEvt] = GetValidDistributeEvent(appInfo.userId);
+    if (distRet == static_cast<int32_t>(PasteboardError::E_OK)) {
+        return true;
+    }
+    if (distRet == static_cast<int32_t>(PasteboardError::GET_SAME_REMOTE_DATA)) {
+        auto isPasting = taskMgr_.IsRemoteDataPasting(distEvt);
+        PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(!isPasting, true, PASTEBOARD_MODULE_SERVICE, "remote data is pasting.");
+    }
+    auto [hasData, data] = clips_.Find(appInfo.userId);
+    if (!hasData || data == nullptr) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "local data is null");
+        return false;
+    }
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(data->IsRemote(), false,
+        PASTEBOARD_MODULE_SERVICE, "not contains remote data.");
+    bool hasRemoteUri = HasRemoteUri(data);
+    return hasRemoteUri;
+}
+
+int32_t PasteboardService::GetDataTokenId(PasteData &pasteData)
+{
+    auto tokenId = IPCSkeleton::GetCallingTokenID();
+    auto originTokenId = pasteData.GetOriginTokenId();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGD(
+        originTokenId != PasteData::INVALID_TOKEN_ID, tokenId, PASTEBOARD_MODULE_SERVICE, "originTokenId invalid");
+    auto isUriProxyGrant = PermissionUtils::IsPermissionGranted(
+        PermissionUtils::PERMISSION_PROXY_AUTHORIZATION_URI, tokenId);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGI(
+        isUriProxyGrant, tokenId, PASTEBOARD_MODULE_SERVICE, "No permission, callingTokenId= %{public}u", tokenId);
+    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "originTokenId= %{public}u.", originTokenId);
+    return originTokenId;
 }
 
 void PasteboardService::ReportSetPasteDataRadar(const AppInfo &appInfo, PasteData &pasteData, int64_t dataSize)
@@ -863,779 +1624,35 @@ void PasteboardService::HandleDelayDataAndRecord(PasteData &pasteData,
     }
 }
 
-int32_t PasteboardService::WritePasteData(
-    int fd, int64_t rawDataSize, const std::vector<uint8_t> &buffer, PasteData &pasteData, bool &hasData)
+int32_t PasteboardService::GetDataSource(std::string &bundleName)
 {
-    if (rawDataSize > MIN_ASHMEM_DATA_SIZE) {
-        auto actualSize = AshmemGetSize(fd);
-        if (actualSize < 0 || rawDataSize > actualSize) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
-                "rawDataSize invalid, actualSize=%{public}d, rawDataSize:%{public}" PRId64, actualSize, rawDataSize);
-            CloseSharedMemFd(fd);
-            return static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE);
-        }
-        void *ptr = ::mmap(nullptr, rawDataSize, PROT_READ, MAP_SHARED, fd, 0);
-        if (ptr == MAP_FAILED) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "mmap failed, size:%{public}" PRId64, rawDataSize);
-            CloseSharedMemFd(fd);
-            return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
-        }
-        const uint8_t *rawData = reinterpret_cast<const uint8_t *>(ptr);
-        if (rawData == nullptr) {
-            PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "rawData is nullptr, size:%{public}" PRId64, rawDataSize);
-            ::munmap(ptr, rawDataSize);
-            CloseSharedMemFd(fd);
-            return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
-        }
-        std::vector<uint8_t> pasteDataTlv(rawData, rawData + rawDataSize);
-        hasData = pasteData.Decode(pasteDataTlv);
-        ::munmap(ptr, rawDataSize);
-    } else {
-        hasData = pasteData.Decode(buffer);
-    }
-    CloseSharedMemFd(fd);
-    pasteData.rawDataSize_ = rawDataSize;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "set local data, dataSize=%{public}" PRId64, rawDataSize);
-    return static_cast<int32_t>(PasteboardError::E_OK);
-}
-
-int32_t PasteboardService::SubscribeDisposableObserver(const sptr<IPasteboardDisposableObserver> &observer,
-    int32_t targetWindowId, DisposableType type, uint32_t maxLength)
-{
-    constexpr pid_t SELECTION_SERVICE_UID = 1080;
-    pid_t uid = IPCSkeleton::GetCallingUid();
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(uid == SELECTION_SERVICE_UID,
-        static_cast<int32_t>(PasteboardError::NOT_SUPPORT), PASTEBOARD_MODULE_SERVICE, "not support");
-
-    pid_t pid = IPCSkeleton::GetCallingPid();
-    auto tokenId = IPCSkeleton::GetCallingTokenID();
-    DisposableInfo info(pid, tokenId, targetWindowId, type, maxLength, observer);
-    int32_t ret = DisposableManager::GetInstance().AddDisposableInfo(info);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
-        PASTEBOARD_MODULE_SERVICE, "add observer info failed, ret=%{public}d", ret);
-    return ERR_OK;
-}
-
-int32_t PasteboardService::SetPasteDataInner(const AppInfo &appInfo, int fd, int64_t rawDataSize,
-    const std::vector<uint8_t> &buffer, const sptr<IPasteboardDelayGetter> &delayGetter,
-    const sptr<IPasteboardEntryGetter> &entryGetter)
-{
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(
-        fd >= 0, static_cast<int32_t>(PasteboardError::INVALID_PARAM_ERROR), PASTEBOARD_MODULE_SERVICE, "fd invalid");
-    fdsan_exchange_owner_tag(fd, 0, PASTEBOARD_FD_TAG);
-    MessageParcelWarp messageData;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "fd=%{public}d, agedTime_ = %{public}d,"
-        "rawDataSize=%{public}" PRId64, fd, agedTime_.load(), rawDataSize);
-    SetCriticalTimer();
-    if (rawDataSize <= 0 || rawDataSize > messageData.GetRawDataSize()) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Invalid raw data size:%{public}" PRId64, rawDataSize);
-        CloseSharedMemFd(fd);
-        return static_cast<int32_t>(PasteboardError::INVALID_DATA_SIZE);
-    }
-    PasteData pasteData{};
-    bool result = false;
-    auto ret = WritePasteData(fd, rawDataSize, buffer, pasteData, result);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK),
-        static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR), PASTEBOARD_MODULE_SERVICE,
-        "Failed to write paste data");
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(result, static_cast<int32_t>(PasteboardError::NO_DATA_ERROR),
-        PASTEBOARD_MODULE_SERVICE, "Failed to decode paste data in TLV");
-
-    auto tokenId = GetDataTokenId(pasteData);
-    pasteData.SetTokenId(tokenId);
-    pasteData.SetRemote(false);
-    for (auto &record : pasteData.AllRecords()) {
-        record->SetGrantUriPermission(false);
-    }
-
-    AppInfo effectiveAppInfo = appInfo;
-    if (static_cast<uint32_t>(tokenId) != appInfo.tokenId) {
-        effectiveAppInfo = GetAppInfo(tokenId);
-        effectiveAppInfo.userId = appInfo.userId;
-    }
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(effectiveAppInfo.userId != ERROR_USERID,
-        static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-        "data producer userId invalid.");
-
-    UpdateShareOption(pasteData);
-    if (DisposableManager::GetInstance().TryProcessDisposableData(pasteData, delayGetter, entryGetter)) {
-        return ERR_OK;
-    }
-    ret = SaveData(effectiveAppInfo, pasteData, rawDataSize, delayGetter, entryGetter);
-    if (entityObserverMap_.Size() != 0 && pasteData.HasMimeType(MIMETYPE_TEXT_PLAIN)) {
-        RecognizePasteData(pasteData);
-    }
-    ReportUeCopyEvent(pasteData, rawDataSize, ret);
-    HiViewAdapter::ReportUseBehaviour(pasteData, HiViewAdapter::COPY_STATE, ret);
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(ret == static_cast<int32_t>(PasteboardError::E_OK), ret,
-        PASTEBOARD_MODULE_SERVICE, "Failed to save data, ret=%{public}d", ret);
-    return ERR_OK;
-}
-
-int32_t PasteboardService::SetPasteDataOnlyInner(const AppInfo &appInfo, int fd, int64_t rawDataSize,
-    const std::vector<uint8_t> &buffer)
-{
-    return SetPasteDataInner(appInfo, fd, rawDataSize, buffer, nullptr, nullptr);
-}
-
-int32_t PasteboardService::SetPasteDataDelayDataInner(const AppInfo &appInfo, int fd,
-    int64_t rawDataSize, const std::vector<uint8_t> &buffer, const sptr<IPasteboardDelayGetter> &delayGetter)
-{
-    return SetPasteDataInner(appInfo, fd, rawDataSize, buffer, delayGetter, nullptr);
-}
-
-int32_t PasteboardService::SetPasteDataEntryDataInner(const AppInfo &appInfo, int fd,
-    int64_t rawDataSize, const std::vector<uint8_t> &buffer, const sptr<IPasteboardEntryGetter> &entryGetter)
-{
-    return SetPasteDataInner(appInfo, fd, rawDataSize, buffer, nullptr, entryGetter);
-}
-
-int32_t PasteboardService::SetPasteData(int32_t userId, int fd, int64_t memSize,
-    const std::vector<uint8_t> &buffer, const sptr<IPasteboardDelayGetter> &delayGetter,
-    const sptr<IPasteboardEntryGetter> &entryGetter)
-{
-    if (IsValidUserId(userId)) {
-        AppInfo appInfo;
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
-            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-            "check failed, userId=%{public}d", userId);
-        return SetPasteDataInner(appInfo, fd, memSize, buffer, delayGetter, entryGetter);
-    }
-    auto callerAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    return SetPasteDataInner(callerAppInfo, fd, memSize, buffer, delayGetter, entryGetter);
-}
-
-int32_t PasteboardService::SetPasteDataDelayData(int32_t userId, int fd, int64_t memSize,
-    const std::vector<uint8_t> &buffer, const sptr<IPasteboardDelayGetter> &delayGetter)
-{
-    if (IsValidUserId(userId)) {
-        AppInfo appInfo;
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
-            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-            "check failed, userId=%{public}d", userId);
-        return SetPasteDataDelayDataInner(appInfo, fd, memSize, buffer, delayGetter);
-    }
-    auto callerAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    return SetPasteDataDelayDataInner(callerAppInfo, fd, memSize, buffer, delayGetter);
-}
-
-int32_t PasteboardService::SetPasteDataEntryData(int32_t userId, int fd, int64_t memSize,
-    const std::vector<uint8_t> &buffer, const sptr<IPasteboardEntryGetter> &entryGetter)
-{
-    if (IsValidUserId(userId)) {
-        AppInfo appInfo;
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
-            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-            "check failed, userId=%{public}d", userId);
-        return SetPasteDataEntryDataInner(appInfo, fd, memSize, buffer, entryGetter);
-    }
-    auto callerAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    return SetPasteDataEntryDataInner(callerAppInfo, fd, memSize, buffer, entryGetter);
-}
-
-int32_t PasteboardService::SetPasteDataOnly(int32_t userId, int fd, int64_t memSize,
-    const std::vector<uint8_t> &buffer)
-{
-    if (IsValidUserId(userId)) {
-        AppInfo appInfo;
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
-            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-            "check failed, userId=%{public}d", userId);
-        return SetPasteDataOnlyInner(appInfo, fd, memSize, buffer);
-    }
-    auto callerAppInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    return SetPasteDataOnlyInner(callerAppInfo, fd, memSize, buffer);
-}
-
-void PasteboardService::RemovePasteData(int32_t userId)
-{
-    fuseGetters_.ComputeIfPresent(userId, [](auto, auto &value) {
-        if (value.first != nullptr && value.second != nullptr) {
-            value.first->AsObject()->RemoveDeathRecipient(value.second);
-        }
-        return true;
-    });
-    fuse_->OnRemoveData(userId);
-    delayGetters_.ComputeIfPresent(userId, [](auto, auto &delayGetter) {
-        RADAR_REPORT(DFX_SET_PASTEBOARD, DFX_CHECK_SET_DELAY_COPY, DFX_SUCCESS, COVER_DELAY_DATA, DFX_SUCCESS);
-        if (delayGetter.first != nullptr && delayGetter.second != nullptr) {
-            delayGetter.first->AsObject()->RemoveDeathRecipient(delayGetter.second);
-        }
-        return false;
-    });
-    entryGetters_.ComputeIfPresent(userId, [](auto, auto &entryGetter) {
-        if (entryGetter.first != nullptr && entryGetter.second != nullptr) {
-            entryGetter.first->AsObject()->RemoveDeathRecipient(entryGetter.second);
-        }
-        return false;
-    });
-}
-
-int32_t PasteboardService::SetPasteDataVirtualFile(int32_t userId, int fd, int64_t memSize,
-    const std::vector<uint8_t> &buffer, const sptr<IPasteboardFuseGetter> &fuseGetter)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "SetPasteDataVirtualFile called");
-    AppInfo appInfo;
-    if (IsValidUserId(userId)) {
-        PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(GetAndCheckByUserAppInfo(appInfo, userId) == ERR_OK,
-            static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR), PASTEBOARD_MODULE_SERVICE,
-            "check failed, userId=%{public}d", userId);
-    } else {
-        appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    }
-    int32_t result = SetPasteDataInner(appInfo, fd, memSize, buffer, nullptr, nullptr);
-    if (result != ERR_OK) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "SetPasteData failed, result:%{public}d", result);
-        return result;
-    }
-    auto clipData = clips_.Find(appInfo.userId);
-    if (clipData.first && clipData.second != nullptr) {
-        HandleVirtualFile(*clipData.second, fuseGetter, appInfo, IPCSkeleton::GetCallingPid());
-    }
-    return ERR_OK;
-}
-
-static bool HasPathSeparator(const std::string &s)
-{
-    return s.find('/') != std::string::npos || s.find('\\') != std::string::npos ||
-           s.find('\0') != std::string::npos;
-}
-
-static bool ValidateVirtualFileEntry(const std::string &fileId, const std::string &fileName,
-    size_t virtualFileCount, bool &limitReached)
-{
-    if (fileId.empty() && fileName.empty()) {
-        return false;
-    }
-    if (virtualFileCount >= MAX_VIRTUAL_FILE_COUNT) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "virtual file count exceeds limit:%{public}zu",
-            MAX_VIRTUAL_FILE_COUNT);
-        limitReached = true;
-        return false;
-    }
-    if (fileId.size() > MAX_VIRTUAL_FILE_ID_BYTES) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "virtual file skipped, fileId too long:%{public}zu",
-            fileId.size());
-        return false;
-    }
-    if (fileName.size() > MAX_VIRTUAL_FILE_NAME_BYTES) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "virtual file skipped, fileName too long:%{public}zu",
-            fileName.size());
-        return false;
-    }
-    if (HasPathSeparator(fileId) || HasPathSeparator(fileName)) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "virtual file skipped, path separator detected");
-        return false;
-    }
-    return true;
-}
-
-bool PasteboardService::ProcessVirtualFileEntries(PasteDataRecord &record, uint32_t dataId,
-    size_t &virtualFileCount, bool &limitReached)
-{
-    bool hasVirtualFile = false;
-    auto entries = record.GetEntries();
-    for (auto &entry : entries) {
-        if (!entry) {
-            continue;
-        }
-        auto value = entry->GetValue();
-        if (!std::holds_alternative<std::shared_ptr<UDMF::Object>>(value)) {
-            continue;
-        }
-        auto obj = std::get<std::shared_ptr<UDMF::Object>>(value);
-        if (!obj) {
-            continue;
-        }
-        std::string fileId;
-        std::string fileName;
-        int32_t fileType = 0;
-        obj->GetValue("id", fileId);
-        obj->GetValue("name", fileName);
-        obj->GetValue("type", fileType);
-        if (!ValidateVirtualFileEntry(fileId, fileName, virtualFileCount, limitReached)) {
-            if (limitReached) {
-                break;
-            }
-            continue;
-        }
-        auto uri = GenerateVirtualUri(dataId, record.GetRecordId(), fileName);
-        record.SetUri(std::make_shared<Uri>(uri));
-        hasVirtualFile = true;
-        virtualFileCount++;
-        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "generated virtual uri:%{public}s, recordId:%{public}u",
-            uri.c_str(), record.GetRecordId());
-    }
-    return hasVirtualFile;
-}
-
-void PasteboardService::HandleVirtualFile(PasteData &pasteData,
-    const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo, pid_t copierPid)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "HandleVirtualFile called, userId:%{public}d", appInfo.userId);
-    bool hasVirtualFile = false;
-    bool limitReached = false;
-    size_t virtualFileCount = 0;
-    uint32_t dataId = pasteData.GetDataId();
-    for (auto &record : pasteData.AllRecords()) {
-        if (limitReached) {
-            break;
-        }
-        if (!record) {
-            continue;
-        }
-        if (ProcessVirtualFileEntries(*record, dataId, virtualFileCount, limitReached)) {
-            hasVirtualFile = true;
-        }
-    }
-    if (hasVirtualFile && fuseGetter != nullptr) {
-        auto rootNodes = CollectFuseNodeTrees(pasteData, fuseGetter, appInfo, dataId, virtualFileCount, copierPid);
-        fuse_->SetProvider(appInfo.userId, fuseGetter, dataId, rootNodes, copierPid);
-        fuseGetters_.ComputeIfPresent(appInfo.userId, [&fuseGetter](auto, auto &old) {
-            if (old.first != nullptr && old.second != nullptr && old.first != fuseGetter) {
-                old.first->AsObject()->RemoveDeathRecipient(old.second);
-            }
-            return false;
-        });
-        auto deathRecipient = sptr<FuseGetterDeathRecipient>::MakeSptr(appInfo.userId, *this);
-        fuseGetter->AsObject()->AddDeathRecipient(deathRecipient);
-        fuseGetters_.InsertOrAssign(appInfo.userId, std::make_pair(fuseGetter, deathRecipient));
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "virtual file provider registered, userId:%{public}d",
-            appInfo.userId);
-    }
-}
-
-std::vector<FuseNode> PasteboardService::CollectFuseNodeTrees(const PasteData &pasteData,
-    const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo, uint32_t dataId,
-    size_t virtualFileCount, pid_t copierPid)
-{
-    std::vector<FuseNode> rootNodes;
-    size_t collectedCount = 0;
-    for (auto &record : pasteData.AllRecords()) {
-        if (collectedCount >= virtualFileCount) {
-            break;
-        }
-        if (!record) {
-            continue;
-        }
-        for (auto &entry : record->GetEntries()) {
-            if (collectedCount >= virtualFileCount) {
-                break;
-            }
-            auto node = BuildFuseNodeTree(entry, fuseGetter, appInfo, dataId, record->GetRecordId());
-            if (node != nullptr) {
-                rootNodes.push_back(*node);
-                collectedCount++;
-            }
-        }
-    }
-    return rootNodes;
-}
-
-static std::shared_ptr<FuseNode> BuildFlatFallbackNode(const std::shared_ptr<UDMF::Object> &obj, uint32_t recordId)
-{
-    int32_t type = 0;
-    obj->GetValue("type", type);
-    std::string fileId;
-    std::string fileName;
-    obj->GetValue("id", fileId);
-    obj->GetValue("name", fileName);
-    if (fileId.empty() && fileName.empty()) {
-        return nullptr;
-    }
-    if (HasPathSeparator(fileId) || HasPathSeparator(fileName)) {
-        return nullptr;
-    }
-    if (fileId.size() > MAX_VIRTUAL_FILE_ID_BYTES || fileName.size() > MAX_VIRTUAL_FILE_NAME_BYTES) {
-        return nullptr;
-    }
-    int64_t fileSize = 0;
-    int64_t modifyTime = 0;
-    obj->GetValue("size", fileSize);
-    obj->GetValue("modifyTime", modifyTime);
-    auto node = std::make_shared<FuseNode>();
-    node->id = fileId;
-    node->name = fileName;
-    node->type = type;
-    node->size = fileSize;
-    node->modifyTime = modifyTime;
-    node->recordId = recordId;
-    return node;
-}
-
-std::shared_ptr<FuseNode> PasteboardService::BuildFuseNodeTree(const std::shared_ptr<PasteDataEntry> &entry,
-    const sptr<IPasteboardFuseGetter> &fuseGetter, const AppInfo &appInfo,
-    uint32_t dataId, uint32_t recordId)
-{
-    if (!entry) {
-        return nullptr;
-    }
-    auto value = entry->GetValue();
-    if (!std::holds_alternative<std::shared_ptr<UDMF::Object>>(value)) {
-        return nullptr;
-    }
-    auto obj = std::get<std::shared_ptr<UDMF::Object>>(value);
-    if (!obj) {
-        return nullptr;
-    }
-    std::vector<uint8_t> treeBlob;
-    if (obj->GetValue("treeBlob", treeBlob)) {
-        auto node = DeserializeTree(treeBlob);
-        if (node != nullptr) {
-            node->recordId = recordId;
-            return node;
-        }
-    }
-    return BuildFlatFallbackNode(obj, recordId);
-}
-
-std::string PasteboardService::GenerateVirtualUri(uint32_t dataId, uint32_t recordId, const std::string &fileName)
-{
-    return std::string(FUSE_URI_SCHEME) + "://" + FUSE_URI_PATH + "/" +
-        std::to_string(dataId) + "/" + std::to_string(recordId) + "/" + fileName;
-}
-
-bool PasteboardService::HasVirtualFileData()
-{
-    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    if (appInfo.userId == ERROR_USERID) {
-        return false;
-    }
-    return fuse_->HasProvider(appInfo.userId);
-}
-
-PasteboardService::FuseGetterDeathRecipient::FuseGetterDeathRecipient(
-    int32_t userId, PasteboardService &service) : userId_(userId), service_(service)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "Construct FuseGetterDeathRecipient, userId:%{public}d", userId);
-}
-
-void PasteboardService::FuseGetterDeathRecipient::OnRemoteDied(const wptr<IRemoteObject> &remote)
-{
-    auto dying = remote.promote();
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "virtual file provider died, userId:%{public}d", userId_);
-    bool matches = false;
-    service_.fuseGetters_.ComputeIfPresent(userId_, [&dying, &matches](auto, auto &value) {
-        matches = (value.first != nullptr && value.first->AsObject() == dying);
-        if (matches && value.second != nullptr) {
-            value.first->AsObject()->RemoveDeathRecipient(value.second);
-        }
-        return false;
-    });
-    if (matches) {
-        service_.fuse_->OnProviderDied(userId_);
-    } else {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-            "stale death recipient fired, ignoring userId:%{public}d", userId_);
-    }
-}
-
-int32_t PasteboardService::GetCurrentAccountId() const
-{
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return ERROR_USERID;
-    }
-    auto context = userContextResolver_->ResolveCallingUser();
-    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "GetCurrentAccountId: return userId=%{public}d, isValid=%{public}d",
-        userId, context.isValid);
-    return userId;
-}
-
-UserContext PasteboardService::ResolveEventUser(const EventFwk::CommonEventData &data) const
-{
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveEventUser(data);
-}
-
-UserContext PasteboardService::ResolveUserIdFromWant(const AAFwk::Want &want) const
-{
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveUserIdFromWant(want);
-}
-
-std::vector<UserContext> PasteboardService::ResolveForegroundUsers() const
-{
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return {};
-    }
-    return userContextResolver_->ResolveForegroundUsers();
-}
-
-int32_t PasteboardService::ResolveMainDisplayUserId() const
-{
-    if (userContextResolver_ == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "resolver is null.");
-        return ERROR_USERID;
-    }
-    auto context = userContextResolver_->ResolveMainDisplayUser();
-    int32_t userId = context.isValid ? context.userId : ERROR_USERID;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE,
-        "ResolveMainDisplayUserId: return userId=%{public}d, isValid=%{public}d", userId, context.isValid);
-    return userId;
-}
-
-int32_t PasteboardService::ClearByEventUser(int32_t userId)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "enter, clips_.Size=%{public}zu, userId=%{public}d",
-        clips_.Size(), userId);
+    auto userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
     if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
         return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
     }
-    AppInfo appInfo;
-    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
-    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
-    appInfo.userId = userId;
-    appInfo.tokenId = IPCSkeleton::GetSelfTokenID();
-    return ClearInner(appInfo);
-}
-
-void PasteboardService::ClearByResolvedUser(int32_t userId)
-{
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: userId=%{public}d", userId);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "clear resolved user failed, userId invalid");
-        return;
+    auto it = clips_.Find(userId);
+    if (!it.first) {
+        return static_cast<int32_t>(PasteboardError::NO_USER_DATA_ERROR);
     }
-    AppInfo appInfo;
-    appInfo.userId = userId;
-    appInfo.bundleName = PASTEBOARD_SERVICE_NAME;
-    appInfo.tokenType = ATokenTypeEnum::TOKEN_NATIVE;
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser: calling ClearInner for userId=%{public}d",
-        userId);
-    ClearInner(appInfo);
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "ClearByResolvedUser completed: userId=%{public}d", userId);
-}
-
-ScreenEvent PasteboardService::GetScreenStatus(int32_t userId)
-{
-    auto [found, status] = screenStatusMap_.Find(userId);
-    if (found) {
-        return status;
+    auto data = it.second;
+    if (data->IsRemote()) {
+        return static_cast<int32_t>(PasteboardError::REMOTE_EXCEPTION);
     }
-    PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "screen status not found for userId=%{public}d", userId);
-    return ScreenEvent::Default;
-}
-
-bool PasteboardService::IsCopyable(uint32_t tokenId) const
-{
-#ifdef WITH_DLP
-    bool copyable = false;
-    auto ret = Security::DlpPermission::DlpPermissionKit::QueryDlpFileCopyableByTokenId(copyable, tokenId);
-    if (ret != Security::DlpPermission::DLP_OK || !copyable) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "tokenId = 0x%{public}x ret = %{public}d, copyable = %{public}d.",
-            tokenId, ret, copyable);
-        return false;
-    }
-#endif
-    return true;
-}
-
-void PasteboardService::SetInputMethodPid(int32_t userId, pid_t callPid)
-{
-    auto imc = InputMethodController::GetInstance();
-    if (imc == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
-        return;
-    }
-    auto isImePid = imc->IsCurrentImeByPid(callPid, userId);
-    if (isImePid) {
-        imeMap_.InsertOrAssign(userId, callPid);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "set inputMethod userId = %{public}d, pid = %{public}d",
-            userId, callPid);
-    }
-}
-
-void PasteboardService::ClearInputMethodPidByPid(int32_t userId, pid_t callPid)
-{
-    auto [hasPid, pid] = imeMap_.Find(userId);
-    if (hasPid && callPid == pid) {
-        imeMap_.Erase(userId);
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "clear inputMethod userId = %{public}d, pid = %{public}d",
-            userId, callPid);
-    }
-}
-
-int32_t PasteboardService::SubscribeObserver(PasteboardObserverType type,
-    const sptr<IPasteboardChangedObserver> &observer)
-{
-    auto callPid = IPCSkeleton::GetCallingPid();
-    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    bool isEventType = static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_EVENT);
-    int32_t userId = isEventType ? COMMON_USERID : appInfo.userId;
-    SetInputMethodPid(userId, callPid);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
-    }
-    bool addSucc = false;
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_LOCAL)) {
-        addSucc = AddObserver(userId, observer, observerLocalChangedMap_) || addSucc;
-    }
-
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_REMOTE)) {
-        addSucc = AddObserver(userId, observer, observerRemoteChangedMap_) || addSucc;
-    }
-
-    if (isEventType && IsCallerUidValid()) {
-        addSucc = AddObserver(userId, observer, observerEventMap_) || addSucc;
-    }
-    return addSucc ? ERR_OK : static_cast<int32_t>(PasteboardError::ADD_OBSERVER_FAILED);
-}
-
-int32_t PasteboardService::ResubscribeObserver(
-    PasteboardObserverType type, const sptr<IPasteboardChangedObserver> &observer)
-{
-    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    if (appInfo.tokenType == ATokenTypeEnum::TOKEN_HAP) {
-        return SubscribeObserver(type, observer);
+    auto tokenId = data->GetTokenId();
+    bundleName = GetAppLabel(tokenId);
+    if (bundleName.empty() || bundleName.length() > MAX_BUNDLE_NAME_LENGTH) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "Failed to get bundleName");
+        return static_cast<int32_t>(PasteboardError::INVALID_DATA_ERROR);
     }
     return ERR_OK;
 }
 
-int32_t PasteboardService::UnsubscribeObserver(
-    PasteboardObserverType type, const sptr<IPasteboardChangedObserver> &observer)
+void PasteboardService::CloseSharedMemFd(int fd)
 {
-    auto callPid = IPCSkeleton::GetCallingPid();
-    auto appInfo = GetAppInfo(IPCSkeleton::GetCallingTokenID());
-    bool isEventType = static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_EVENT);
-    int32_t userId = isEventType ? COMMON_USERID : appInfo.userId;
-    ClearInputMethodPidByPid(userId, callPid);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
+    if (fd >= 0) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "Close fd:%{public}d", fd);
+        fdsan_close_with_tag(fd, PASTEBOARD_FD_TAG);
     }
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_LOCAL)) {
-        RemoveSingleObserver(userId, observer, observerLocalChangedMap_);
-    }
-
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_REMOTE)) {
-        RemoveSingleObserver(userId, observer, observerRemoteChangedMap_);
-    }
-
-    if (isEventType && IsCallerUidValid()) {
-        RemoveSingleObserver(userId, observer, observerEventMap_);
-    }
-    return ERR_OK;
-}
-
-int32_t PasteboardService::UnsubscribeAllObserver(PasteboardObserverType type)
-{
-    auto callPid = IPCSkeleton::GetCallingPid();
-    bool isEventType = static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_EVENT);
-    int32_t userId = isEventType ? COMMON_USERID : GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
-    ClearInputMethodPidByPid(userId, callPid);
-    if (userId == ERROR_USERID) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
-        return static_cast<int32_t>(PasteboardError::INVALID_USERID_ERROR);
-    }
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_LOCAL)) {
-        RemoveObserverByPid(userId, callPid, observerLocalChangedMap_);
-    }
-
-    if (static_cast<uint32_t>(type) & static_cast<uint32_t>(PasteboardObserverType::OBSERVER_REMOTE)) {
-        RemoveObserverByPid(userId, callPid, observerRemoteChangedMap_);
-    }
-
-    if (isEventType && IsCallerUidValid()) {
-        RemoveObserverByPid(userId, callPid, observerEventMap_);
-    }
-    return ERR_OK;
-}
-
-uint32_t PasteboardService::GetAllObserversSize(int32_t userId, pid_t pid)
-{
-    auto localObserverSize = GetObserversSize(userId, pid, observerLocalChangedMap_);
-    auto remoteObserverSize = GetObserversSize(userId, pid, observerRemoteChangedMap_);
-    auto eventObserverSize = GetObserversSize(COMMON_USERID, pid, observerEventMap_);
-    return localObserverSize + remoteObserverSize + eventObserverSize;
-}
-
-uint32_t PasteboardService::GetObserversSize(int32_t userId, pid_t pid, ObserverMap &observerMap)
-{
-    auto countKey = std::make_pair(userId, pid);
-    auto it = observerMap.find(countKey);
-    if (it != observerMap.end()) {
-        return it->second->size();
-    }
-    return 0;
-}
-
-bool PasteboardService::AddObserver(
-    int32_t userId, const sptr<IPasteboardChangedObserver> &observer, ObserverMap &observerMap)
-{
-    if (observer == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "observer null.");
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(observerMutex_);
-    auto callPid = IPCSkeleton::GetCallingPid();
-    auto callObserverKey = std::make_pair(userId, callPid);
-    auto it = observerMap.find(callObserverKey);
-    std::shared_ptr<std::set<sptr<IPasteboardChangedObserver>, classcomp>> observers;
-    if (it != observerMap.end()) {
-        observers = it->second;
-    } else {
-        observers = std::make_shared<std::set<sptr<IPasteboardChangedObserver>, classcomp>>();
-        observerMap.insert(std::make_pair(callObserverKey, observers));
-    }
-    auto allObserverCount = GetAllObserversSize(userId, callPid);
-    if (allObserverCount >= MAX_OBSERVER_COUNT) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "observer count over limit. callPid:%{public}d", callPid);
-        return false;
-    }
-    observers->insert(observer);
-    RADAR_REPORT(DFX_OBSERVER, DFX_ADD_OBSERVER, DFX_SUCCESS);
-    PASTEBOARD_HILOGI(
-        PASTEBOARD_MODULE_SERVICE, "observers->size = %{public}u.", static_cast<unsigned int>(observers->size()));
-    return true;
-}
-
-void PasteboardService::RemoveSingleObserver(
-    int32_t userId, const sptr<IPasteboardChangedObserver> &observer, ObserverMap &observerMap)
-{
-    if (observer == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "observer null.");
-        return;
-    }
-    std::lock_guard<std::mutex> lock(observerMutex_);
-    auto callPid = IPCSkeleton::GetCallingPid();
-    auto callObserverKey = std::make_pair(userId, callPid);
-    auto it = observerMap.find(callObserverKey);
-    if (it == observerMap.end()) {
-        PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "user id not found userId is %{public}d", userId);
-        return;
-    }
-    auto observers = it->second;
-    PASTEBOARD_HILOGD(
-        PASTEBOARD_MODULE_SERVICE, "observers size: %{public}u.", static_cast<unsigned int>(observers->size()));
-    auto eraseNum = observers->erase(observer);
-    RADAR_REPORT(DFX_OBSERVER, DFX_REMOVE_SINGLE_OBSERVER, DFX_SUCCESS);
-    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "observers size = %{public}u, eraseNum = %{public}zu",
-        static_cast<unsigned int>(observers->size()), eraseNum);
-}
-
-void PasteboardService::RemoveAllObserver(int32_t userId, ObserverMap &observerMap)
-{
-    std::lock_guard<std::mutex> lock(observerMutex_);
-    for (auto it = observerMap.begin(); it != observerMap.end();) {
-        if (it->first.first == userId) {
-            it = observerMap.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    RADAR_REPORT(DFX_OBSERVER, DFX_REMOVE_ALL_OBSERVER, DFX_SUCCESS);
 }
 
 int32_t PasteboardService::SetGlobalShareOption(const std::unordered_map<uint32_t, int32_t> &globalShareOptions)
@@ -1810,96 +1827,164 @@ bool PasteboardService::IsCallerUidValid()
     return false;
 }
 
-void PasteboardService::ThawInputMethod(pid_t imePid)
+int PasteboardService::Dump(int fd, const std::vector<std::u16string> &args)
 {
-    auto type = ResourceSchedule::ResType::RES_TYPE_SA_CONTROL_APP_EVENT;
-    auto statusStart = ResourceSchedule::ResType::SaControlAppStatus::SA_START_APP;
-    auto statusStop = ResourceSchedule::ResType::SaControlAppStatus::SA_STOP_APP;
+    if (fd < 0) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "invalid fd: %{public}d", fd);
+        return 0;
+    }
+    int uid = static_cast<int>(IPCSkeleton::GetCallingUid());
+    const int maxUid = 10000;
+    if (uid > maxUid) {
+        return 0;
+    }
 
-    std::unordered_map<std::string, std::string> payload = {
-        { "saId", std::to_string(PASTEBOARD_SERVICE_ID) },
-        { "saName", PASTEBOARD_SERVICE_SA_NAME },
-        { "extensionType", std::to_string(static_cast<int32_t>(AppExecFwk::ExtensionAbilityType::INPUTMETHOD)) },
-        { "pid", std::to_string(imePid) } };
-    PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "report RSS need thaw:pid = %{public}d", imePid);
-    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStart, payload);
-    ResourceSchedule::ResSchedClient::GetInstance().ReportData(type, statusStop, payload); // will stop after 6s
+    std::vector<std::string> argsStr;
+    for (auto item : args) {
+        argsStr.emplace_back(Str16ToStr8(item));
+    }
+
+    if (PasteboardDumpHelper::GetInstance().Dump(fd, argsStr)) {
+        return 0;
+    }
+    return 0;
 }
 
-bool PasteboardService::IsNeedThaw(PasteboardEventStatus status)
+std::string PasteboardService::GetTime()
 {
-    if (status == PasteboardEventStatus::PASTEBOARD_READ) {
-        return false;
+    constexpr int USEC_TO_MSEC = 1000;
+    time_t timeSeconds = time(0);
+    if (timeSeconds == -1) {
+        return FAIL_TO_GET_TIME_STAMP;
     }
-    int32_t userId = GetAppInfo(IPCSkeleton::GetCallingTokenID()).userId;
+    struct tm nowTime;
+    localtime_r(&timeSeconds, &nowTime);
+
+    struct timeval timeVal = { 0, 0 };
+    gettimeofday(&timeVal, nullptr);
+
+    std::string targetTime = std::to_string(nowTime.tm_year + 1900) + "-" + std::to_string(nowTime.tm_mon + 1) + "-" +
+                             std::to_string(nowTime.tm_mday) + " " + std::to_string(nowTime.tm_hour) + ":" +
+                             std::to_string(nowTime.tm_min) + ":" + std::to_string(nowTime.tm_sec) + "." +
+                             std::to_string(timeVal.tv_usec / USEC_TO_MSEC);
+    return targetTime;
+}
+
+std::string PasteboardService::DumpUserHistory(int32_t userId) const
+{
+    std::lock_guard<decltype(historyMutex_)> lg(historyMutex_);
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(userId != ERROR_USERID, "Access history fail! invalid userId.",
+        PASTEBOARD_MODULE_SERVICE, "invalid userId");
+    std::string result;
+    if (!dataHistory_.empty()) {
+        result.append("Access history last ten times: ").append("\n");
+        for (auto iter = dataHistory_.rbegin(); iter != dataHistory_.rend(); ++iter) {
+            std::string userIdPrefix = " userId:" + std::to_string(userId);
+            size_t userIdPos = (*iter).find(userIdPrefix);
+            if (userIdPos != std::string::npos) {
+                std::string historyWithoutUserId = (*iter).substr(0, userIdPos);
+                result.append("          ").append(historyWithoutUserId).append("\n");
+            }
+        }
+    } else {
+        result.append("Access history fail! dataHistory_ no data.").append("\n");
+    }
+    return result;
+}
+
+std::string PasteboardService::DumpHistory() const
+{
+    auto foregroundUsers = ResolveForegroundUsers();
+    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(!foregroundUsers.empty(), "Access history fail! no foreground user.",
+        PASTEBOARD_MODULE_SERVICE, "no foreground user");
+    std::string result;
+    for (const auto &ctx : foregroundUsers) {
+        if (ctx.userId == ERROR_USERID) {
+            continue;
+        }
+        result += "UserId: " + std::to_string(ctx.userId) + "\n";
+        result += DumpUserHistory(ctx.userId);
+    }
+    return result;
+}
+
+std::string PasteboardService::DumpUserData(int32_t userId)
+{
+    auto it = clips_.Find(userId);
+    if (!it.first || it.second == nullptr) {
+        return "No copy data.\n";
+    }
+    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+    size_t recordCounts = it.second->GetRecordCount();
+    auto property = it.second->GetProperty();
+    std::string shareOption;
+    PasteData::ShareOptionToString(property.shareOption, shareOption);
+    std::string sourceDevice = property.isRemote ? "remote" : "local";
+    std::string result;
+    result.append("|Owner       :  ").append(property.bundleName).append("\n")
+        .append("|Timestamp   :  ").append(property.setTime).append("\n")
+        .append("|Share Option:  ").append(shareOption).append("\n")
+        .append("|Record Count:  ").append(std::to_string(recordCounts)).append("\n")
+        .append("|Mime types  :  {");
+    if (!property.mimeTypes.empty()) {
+        for (size_t i = 0; i < property.mimeTypes.size(); ++i) {
+            result.append(property.mimeTypes[i]).append(",");
+        }
+    }
+    result.append("}").append("\n").append("|source device:  ").append(sourceDevice);
+    return result;
+}
+
+std::string PasteboardService::DumpData()
+{
+    auto foregroundUsers = ResolveForegroundUsers();
+    if (foregroundUsers.empty()) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "query foreground users failed.");
+        return "";
+    }
+    std::string result;
+    for (const auto &ctx : foregroundUsers) {
+        if (ctx.userId == ERROR_USERID) {
+            continue;
+        }
+        result += "UserId: " + std::to_string(ctx.userId) + "\n";
+        result += DumpUserData(ctx.userId);
+    }
+    return result;
+}
+
+bool PasteboardService::IsFocusedApp(uint32_t tokenId)
+{
+    if (AccessTokenKit::GetTokenTypeFlag(tokenId) != ATokenTypeEnum::TOKEN_HAP) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "caller is not application");
+        return true;
+    }
+    int32_t userId = GetAppInfo(tokenId).userId;
     if (userId == ERROR_USERID) {
         PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "userId invalid.");
         return false;
     }
-    auto imc = InputMethodController::GetInstance();
-    if (imc == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "InputMethodController is nullptr!");
+    FocusChangeInfo info;
+#ifdef SCENE_BOARD_ENABLE
+    WindowManagerLite::GetInstance(userId).GetFocusWindowInfo(info);
+#else
+    WindowManager::GetInstance(userId).GetFocusWindowInfo(info);
+#endif
+    auto callPid = IPCSkeleton::GetCallingPid();
+    if (callPid == info.pid_) {
+        PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "pid is same, it is focused app");
+        return true;
+    }
+    uint64_t displayId = 0;
+    auto dispRet = AccountSA::OsAccountManager::GetForegroundOsAccountDisplayId(userId, displayId);
+    if (dispRet != ERR_OK) {
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "get foreground display id failed, ret=%{public}d", dispRet);
         return false;
     }
-    std::shared_ptr<Property> property;
-    int32_t ret = imc->GetDefaultInputMethod(property, userId);
-    if (ret != ErrorCode::NO_ERROR || property == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "default input method is nullptr!");
-        return false;
-    }
-    return true;
-}
-
-void PasteboardService::NotifyObservers(std::string bundleName, int32_t userId, PasteboardEventStatus status)
-{
-    auto [hasPid, pid] = imeMap_.Find(userId);
-    if (hasPid && IsNeedThaw(status)) {
-        ThawInputMethod(pid);
-    }
-    std::thread thread([this, bundleName, userId, status]() {
-        std::lock_guard<std::mutex> lock(observerMutex_);
-        for (auto &observers : observerLocalChangedMap_) {
-            if (observers.second == nullptr) {
-                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "observerLocalChangedMap_.second is nullptr");
-                continue;
-            }
-            for (const auto &observer : *(observers.second)) {
-                if (status != PasteboardEventStatus::PASTEBOARD_READ && userId == observers.first.first) {
-                    observer->OnPasteboardChanged();
-                }
-            }
-        }
-        IPasteboardChangedObserver::PasteboardChangedEvent event;
-        event.status = static_cast<int32_t>(status);
-        event.userId = userId;
-        event.bundleName = bundleName;
-        for (auto &observers : observerEventMap_) {
-            if (observers.second == nullptr) {
-                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "observerEventMap_.second is nullptr");
-                continue;
-            }
-            for (const auto &observer : *(observers.second)) {
-                observer->OnPasteboardEvent(event);
-            }
-        }
-    });
-    PasteBoardCommonUtils::SetThreadTaskName(thread, "NotifyObservers");
-    thread.detach();
-}
-
-bool PasteboardService::SetPasteboardHistory(HistoryInfo &info)
-{
-    PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(info.userId != ERROR_USERID, false,
-        PASTEBOARD_MODULE_SERVICE, "invalid userId");
-    std::string history = std::move(info.time) + " " + std::move(info.bundleName) + " " + std::move(info.state) + " " +
-                          " " + std::move(info.remote) + " userId:" + std::to_string(info.userId);
-    constexpr const size_t DATA_HISTORY_SIZE = 10;
-    std::lock_guard<decltype(historyMutex_)> lg(historyMutex_);
-    if (dataHistory_.size() == DATA_HISTORY_SIZE) {
-        dataHistory_.erase(dataHistory_.begin());
-    }
-    dataHistory_.push_back(std::move(history));
-    return true;
+    bool isFocused = false;
+    int32_t ret = PasteboardAbilityManager::CheckUIExtensionIsFocused(tokenId, displayId, isFocused);
+    PASTEBOARD_HILOGD(PASTEBOARD_MODULE_SERVICE, "check result:%{public}d, isFocused:%{public}d", ret, isFocused);
+    return ret == NO_ERROR && isFocused;
 }
 
 std::string PasteboardService::GetAppLabel(uint32_t tokenId)
