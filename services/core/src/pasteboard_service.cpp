@@ -2793,7 +2793,11 @@ std::pair<int32_t, ClipPlugin::GlobalEvent> PasteboardService::GetValidDistribut
         plugin = clipPlugin_;
     }
     if (plugin == nullptr) {
-        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE, "plugin is null");
+        auto reasonIt = PasteboardErrorMap.find(static_cast<PasteboardError>(moduleConfig_.GetLastReason()));
+        const char *reasonStr = reasonIt != PasteboardErrorMap.end() ? reasonIt->second : "NOT_EVALUATED";
+        PASTEBOARD_HILOGE(PASTEBOARD_MODULE_SERVICE,
+            "plugin is null, lastReason:%{public}s, deviceNum:%{public}zu", reasonStr,
+            DMAdapter::GetInstance().GetDeviceNum());
         return std::make_pair(static_cast<int32_t>(PasteboardError::PLUGIN_IS_NULL), evt);
     }
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(plugin->IsWiFiEnable(),
