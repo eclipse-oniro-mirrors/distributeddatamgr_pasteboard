@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022-2023 Huawei Device Co., Ltd.
+ * Copyright (C) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,9 +23,13 @@ namespace OHOS {
 namespace MiscServices {
 class API_EXPORT DistributedModuleConfig : protected DMAdapter::DMObserver {
 public:
-    DistributedModuleConfig() : status_(false), retrying_(false) {}
+    DistributedModuleConfig() : status_(false), retrying_(false), lastReason_(-1) {}
     using Observer = std::function<void(bool isOn)>;
     bool IsOn();
+    int32_t GetLastReason() const
+    {
+        return lastReason_.load();
+    }
     void Watch(const Observer &observer);
     void Init();
     void DeInit();
@@ -54,6 +58,7 @@ private:
     Observer observer_ = nullptr;
     std::atomic<bool> status_;
     std::atomic<bool> retrying_;
+    std::atomic<int32_t> lastReason_;
     static constexpr const char *SUPPORT_STATUS = "1";
 };
 } // namespace MiscServices

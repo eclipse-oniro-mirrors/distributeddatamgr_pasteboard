@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (C) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -42,6 +42,7 @@ void DistributedModuleConfig::Watch(const Observer &observer)
 void DistributedModuleConfig::Notify()
 {
     auto status = GetEnabledStatus();
+    lastReason_.store(status);
     if (status == static_cast<int32_t>(PasteboardError::DP_LOAD_SERVICE_ERROR)) {
         if (!retrying_.exchange(true)) {
             GetRetryTask();
@@ -81,6 +82,7 @@ void DistributedModuleConfig::GetRetryTask()
             "newStatus:%{public}d",
             retry, status_.load(), status);
         bool newStatus = (status == static_cast<int32_t>(PasteboardError::E_OK));
+        lastReason_.store(status);
         if (newStatus != status_.load()) {
             status_.store(newStatus);
             if (observer_ != nullptr) {
