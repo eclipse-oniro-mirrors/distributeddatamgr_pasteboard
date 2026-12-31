@@ -110,6 +110,11 @@ void DelayManager::GetLocalEntryValue(const std::vector<DelayEntryInfo> &delayEn
         {
             std::shared_lock<std::shared_mutex> read(PasteboardService::pasteDataMutex_);
             tmpEntry.maxDataSize_ = MessageParcelWarp::GetRawDataSize() - data.rawDataSize_;
+            if (tmpEntry.maxDataSize_ <= 0) {
+                PASTEBOARD_HILOGW(PASTEBOARD_MODULE_SERVICE, "no space, dataSize=%{public}" PRId64
+                    ", maxDataSize=%{public}" PRId64, data.rawDataSize_, tmpEntry.maxDataSize_);
+                break;
+            }
         }
         int32_t result = entryGetter->GetRecordValueByType(entryInfo.recordId, tmpEntry);
         if (result != static_cast<int32_t>(PasteboardError::E_OK)) {
