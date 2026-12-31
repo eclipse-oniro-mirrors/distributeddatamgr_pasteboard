@@ -258,6 +258,45 @@ HWTEST_F(PasteboardCapiTest, OH_PasteboardObserver_SetData002, TestSize.Level1)
 }
 
 /**
+ * @tc.name: OH_PasteboardObserver_SetData003
+ * @tc.desc: OH_PasteboardObserver_SetData returns error when the observer is already destroyed
+ * @tc.type: FUNC
+ * @tc.require: AROOOH5R5G
+ */
+HWTEST_F(PasteboardCapiTest, OH_PasteboardObserver_SetData003, TestSize.Level1)
+{
+    OH_PasteboardObserver *observer = OH_PasteboardObserver_Create();
+    ASSERT_NE(observer, nullptr);
+    observer->destroyed.store(true, std::memory_order_release);
+
+    int setRes = OH_PasteboardObserver_SetData(observer, nullptr, CallbackFunc, ContextFinalizeFunc);
+    EXPECT_EQ(setRes, ERR_INVALID_PARAMETER);
+}
+
+/**
+ * @tc.name: OH_PasteboardObserver_SetData004
+ * @tc.desc: OH_PasteboardObserver_SetData stores callback/context/finalize when observer is not destroyed
+ * @tc.type: FUNC
+ * @tc.require: AROOOH5R5G
+ */
+HWTEST_F(PasteboardCapiTest, OH_PasteboardObserver_SetData004, TestSize.Level1)
+{
+    OH_Pasteboard *pasteboard = OH_Pasteboard_Create();
+    ASSERT_NE(pasteboard, nullptr);
+    OH_PasteboardObserver *observer = OH_PasteboardObserver_Create();
+    ASSERT_NE(observer, nullptr);
+
+    int setRes = OH_PasteboardObserver_SetData(observer, pasteboard, CallbackFunc, ContextFinalizeFunc);
+    EXPECT_EQ(setRes, ERR_OK);
+    EXPECT_EQ(observer->callback, CallbackFunc);
+    EXPECT_EQ(observer->context, pasteboard);
+    EXPECT_EQ(observer->finalize, ContextFinalizeFunc);
+
+    OH_PasteboardObserver_Destroy(observer);
+    OH_Pasteboard_Destroy(pasteboard);
+}
+
+/**
  * @tc.name: OH_Pasteboard_Create001
  * @tc.desc: OH_Pasteboard_Create test valid and invalid
  * @tc.type: FUNC

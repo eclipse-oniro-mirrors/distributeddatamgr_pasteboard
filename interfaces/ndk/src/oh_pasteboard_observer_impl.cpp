@@ -27,9 +27,18 @@ OH_PasteboardObserver::~OH_PasteboardObserver() = default;
 void OH_PasteboardObserver::ReleaseRef()
 {
     if (refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        if (finalize != nullptr) {
-            (finalize)(context);
-            finalize = nullptr;
+        Pasteboard_Finalize fin = nullptr;
+        void *ctx = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (finalize != nullptr) {
+                fin = finalize;
+                ctx = context;
+                finalize = nullptr;
+            }
+        }
+        if (fin != nullptr) {
+            fin(ctx);
             PASTEBOARD_HILOGD(PASTEBOARD_MODULE_CAPI, "context finalized");
         }
         delete this;

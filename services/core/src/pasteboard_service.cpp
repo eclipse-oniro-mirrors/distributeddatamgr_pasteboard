@@ -2268,7 +2268,7 @@ std::map<uint32_t, std::vector<Uri>> PasteboardService::CheckUriPermission(Paste
     std::vector<Uri> readUris;
     std::vector<Uri> writeUris;
     std::map<uint32_t, std::vector<Uri>> result;
-    std::shared_lock<std::shared_mutex> read(pasteDataMutex_);
+    std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
     for (size_t i = 0; i < data.GetRecordCount(); i++) {
         auto item = data.GetRecordAt(i);
         if (item == nullptr || (!data.IsRemote() && targetBundleAndIndex == data.GetOriginAuthority())) {
@@ -4955,10 +4955,10 @@ int32_t PasteboardService::GetRemoteEntryValue(const AppInfo &appInfo, PasteData
 
     PasteDataEntry tmpEntry;
     tmpEntry.Decode(rawData);
-    entry.SetValue(tmpEntry.GetValue());
-    entry.rawDataSize_ = static_cast<int64_t>(rawData.size());
     {
         std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+        entry.SetValue(tmpEntry.GetValue());
+        entry.rawDataSize_ = static_cast<int64_t>(rawData.size());
         if (data.rawDataSize_ + entry.rawDataSize_ < maxLocalCapacity_.load()) {
             record.AddEntry(utdId, std::make_shared<PasteDataEntry>(entry));
             data.rawDataSize_ += entry.rawDataSize_;
@@ -4984,9 +4984,12 @@ int32_t PasteboardService::ProcessRemoteDelayUri(const std::string &deviceId, co
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(uri != nullptr, static_cast<int32_t>(PasteboardError::GET_ENTRY_VALUE_FAILED),
         PASTEBOARD_MODULE_SERVICE, "convert entry to uri failed");
     std::string distributedUri = uri->ToString();
-    record.SetConvertUri(distributedUri);
-    record.isConvertUriFromRemote = true;
-    record.SetGrantUriPermission(true);
+    {
+        std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+        record.SetConvertUri(distributedUri);
+        record.isConvertUriFromRemote = true;
+        record.SetGrantUriPermission(true);
+    }
 
     int64_t uriFileSize = entry.GetFileSize();
     PASTEBOARD_HILOGI(PASTEBOARD_MODULE_SERVICE, "uri=%{private}s, fileSize=%{public}" PRId64,
@@ -5019,10 +5022,10 @@ int32_t PasteboardService::ProcessRemoteDelayHtml(const std::string &remoteDevic
     auto htmlEntry = htmlRecord->GetEntryByMimeType(MIMETYPE_TEXT_HTML);
     PASTEBOARD_CHECK_AND_RETURN_RET_LOGE(htmlEntry != nullptr,
         static_cast<int32_t>(PasteboardError::GET_ENTRY_VALUE_FAILED), PASTEBOARD_MODULE_SERVICE, "htmlEntry is null");
-    entry.SetValue(htmlEntry->GetValue());
-    entry.rawDataSize_ = static_cast<int64_t>(rawData.size());
     {
         std::unique_lock<std::shared_mutex> write(pasteDataMutex_);
+        entry.SetValue(htmlEntry->GetValue());
+        entry.rawDataSize_ = static_cast<int64_t>(rawData.size());
         if (data.rawDataSize_ + entry.rawDataSize_ < maxLocalCapacity_.load()) {
             record.AddEntry(entry.GetUtdId(), std::make_shared<PasteDataEntry>(entry));
             data.rawDataSize_ += entry.rawDataSize_;
